@@ -1,0 +1,54 @@
+name: autofix-l4d2
+on:
+  workflow_dispatch:
+jobs:
+  round1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache source
+        uses: actions/cache@v4
+        with:
+          path: /tmp/src
+          key: l4d2-src-v1
+      - name: Clone source if missing
+        run: |
+          set -e
+          if [ ! -d /tmp/src/.git ]; then
+            GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 https://github.com/3kh0/left-4-dead-2.git /tmp/src
+          fi
+      - name: Apply rule fixes
+        run: |
+          cd /tmp/src
+          python3 "$GITHUB_WORKSPACE/ci/fix_vpc_parser.py"
+      - name: Generate makefiles
+        continue-on-error: true
+        run: |
+          cd /tmp/src
+          perl devtools/bin/vpc2linuxmake.pl 2>&1 | tail -40
+          bash "$GITHUB_WORKSPACE/ci/summarize.sh" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Try compile tier0/tier1
+        continue-on-error: true
+        run: |
+          cd /tmp/src
+          export SRCROOT=/tmp/src
+          for d in tier0 tier1; do
+            echo "=== $d"; ls "$d"/*.mak 2>/dev/null || true
+            if [ -f "$d/Makefile" ]; then
+              timeout 240 make -C "$d" -j4 all 2>&1 | tail -50 | tee /tmp/build_$d.log
+              echo "errors_$d=$(grep -c 'error:' /tmp/build_$d.log || true)" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "no Makefile in $d"
+            fi
+          done
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: autofix-round1-logs
+          path: |
+            /tmp/build_tier0.log
+            /tmp/build_tier1.log
+          retention-days: 3
+          if-no-files-found: ignore
