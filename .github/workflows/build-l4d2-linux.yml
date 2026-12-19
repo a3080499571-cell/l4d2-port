@@ -1,0 +1,31 @@
+name: build-l4d2-linux
+on:
+  workflow_dispatch:
+jobs:
+  try-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Clone source
+        run: |
+          set -e
+          export GIT_LFS_SKIP_SMUDGE=1
+          git clone --depth 1 https://github.com/3kh0/left-4-dead-2.git /tmp/src
+      - name: Generate Linux makefiles
+        continue-on-error: true
+        run: |
+          cd /tmp/src
+          perl devtools/bin/vpc2linuxmake.pl 2>&1 | tail -30
+          echo '--- generated makes:'; find . -name '*.mak' | head -20; ls tier1 | head
+      - name: Try build tier1
+        continue-on-error: true
+        run: |
+          cd /tmp/src
+          export SRCROOT=/tmp/src
+          timeout 300 make -C tier1 -j4 all 2>&1 | tail -60
+      - name: Try build tier0
+        continue-on-error: true
+        run: |
+          cd /tmp/src
+          export SRCROOT=/tmp/src
+          timeout 300 make -C tier0 -j4 all 2>&1 | tail -60

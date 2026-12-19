@@ -1,0 +1,16 @@
+name: probe-l4d2
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Clone
+        run: |
+          set -e
+          export GIT_LFS_SKIP_SMUDGE=1
+          git clone --depth 1 https://github.com/3kh0/left-4-dead-2.git /tmp/src
+          du -sh /tmp/src
+          echo "cpp=$(find /tmp/src -name '*.cpp' | wc -l) h=$(find /tmp/src -name '*.h' | wc -l) vpc=$(find /tmp/src -name '*.vpc' | wc -l)"
+          ls /tmp/src/devtools/bin | grep -i vpc
