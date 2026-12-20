@@ -1,14 +1,19 @@
-import re, sys
+import sys
 p = 'devtools/bin/vpc2linuxmake.pl'
 s = open(p, newline='', encoding='utf-8', errors='ignore').read()
-pat = re.compile(r'if \( \(\/\^\$configuration\/i\) \)\s*\{\s*&skipblock\(0,\\&handleconfigline\);\s*\}', re.S)
-m = pat.search(s)
-if not m:
-    print('pattern not found; no change'); sys.exit(0)
-rep = ('if ( (/^\\$configuration/i) )\r\n'
-       '\t\t{\r\n'
-       '\t\t\tif ( /\\{.*\\}/ ) { } else { &skipblock(0,\\&handleconfigline); }\r\n'
-       '\t\t}')
-s2 = s[:m.start()] + rep + s[m.end():]
-open(p, 'w', newline='', encoding='utf-8').write(s2)
-print('patched vpc2linuxmake.pl:', bool(s2 != s))
+old = "if ( (/^\\$configuration/i) )\r\n\t\t{\r\n\t\t\t&skipblock(0,\\&handleconfigline);\r\n\t\t}"
+new = ("if ( (/^\\$configuration/i) )\r\n"
+       "\t\t{\r\n"
+       "\t\t\tif ( /\\{.*\\}/ ) { } else { &skipblock(0,\\&handleconfigline); }\r\n"
+       "\t\t}")
+if old in s:
+    s = s.replace(old, new, 1)
+    open(p, 'w', newline='', encoding='utf-8').write(s)
+    print('patched vpc2linuxmake.pl')
+else:
+    print('already patched or pattern missing')
+# 生成脚本引用 makefile_base_linux.mak，树里只有 posix 版本
+import os
+if os.path.exists('devtools/makefile_base_posix.mak') and not os.path.exists('devtools/makefile_base_linux.mak'):
+    open('devtools/makefile_base_linux.mak', 'w').write(open('devtools/makefile_base_posix.mak').read())
+    print('created makefile_base_linux.mak')
