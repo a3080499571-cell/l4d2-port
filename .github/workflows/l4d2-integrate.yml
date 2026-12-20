@@ -1,0 +1,65 @@
+name: l4d2-integrate
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Cache nillerusr
+        uses: actions/cache@v4
+        with: {path: /tmp/nsrc, key: niller-source-v1}
+      - name: Cache l4d2 leak
+        uses: actions/cache@v4
+        with: {path: /tmp/l4d2, key: l4d2-leak-v1}
+      - name: Clone sources
+        run: |
+          set -e
+          if [ ! -d /tmp/nsrc/.git ]; then GIT_LFS_SKIP_SMUDGE=1 git clone --recursive --depth 1 https://github.com/nillerusr/source-engine.git /tmp/nsrc; fi
+          if [ ! -d /tmp/l4d2/.git ]; then GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 https://github.com/3kh0/left-4-dead-2.git /tmp/l4d2; fi
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 pkg-config ccache unzip xz-utils 2>&1 | tail -1
+          cd /tmp
+          [ -d android-ndk-r10e ] || (curl -fL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip && unzip -q ndk.zip)
+          [ -d clang11 ] || (curl -fL --retry 3 -o clang.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz && mkdir clang11 && tar -xJf clang.tar.xz -C clang11 --strip-components=1)
+      - name: Overlay L4D2 game code and register module
+        continue-on-error: true
+        run: |
+          set -e
+          cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
+          cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
+          cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
+          cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
+          python3 - <<'PY'
+          import re
+          for f,ent in [('/tmp/nsrc/game/client/wscript',"'l4d2': ['client_base.vpc', 'client_left4dead2.vpc'],\n"),('/tmp/nsrc/game/server/wscript',"'l4d2': ['server_base.vpc', 'server_left4dead2.vpc'],\n")]:
+              s=open(f).read()
+              if "'l4d2'" not in s:
+                  s=s.replace('games = {\n','games = {\n\t'+ent,1)
+                  open(f,'w').write(s); print('patched',f)
+          PY
+          ls /tmp/nsrc/game/client/terror | head -5; ls /tmp/nsrc/game/server/terror | head -5
+      - name: Configure + build l4d2 on aarch64
+        continue-on-error: true
+        run: |
+          cd /tmp/nsrc
+          export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
+          export PATH=/tmp/clang11/bin:$PATH
+          python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns --build-games=l4d2 > /tmp/configure.log 2>&1 || true
+          echo "=== configure tail"; tail -20 /tmp/configure.log
+          timeout 2400 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
+          echo "=== first errors"; grep -m 40 -E 'error:|fatal error' /tmp/build.log | head -40 || true
+          echo "build_errors=$(grep -c 'error:' /tmp/build.log || true)"
+          tail -15 /tmp/build.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l4d2-integrate-logs
+          path: |
+            /tmp/configure.log
+            /tmp/build.log
+          retention-days: 3
+          if-no-files-found: ignore
