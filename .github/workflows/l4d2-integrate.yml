@@ -42,11 +42,10 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          git -C /tmp/nsrc checkout -- game/client/wscript game/server/wscript 2>/dev/null || true
+          git -C /tmp/nsrc checkout -- . 2>/dev/null || true
           cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
-          cp -r /tmp/l4d2/common/. /tmp/nsrc/common/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
           cp /tmp/l4d2/public/scenefilecache/sceneimagefile.h /tmp/nsrc/public/scenefilecache/SceneImageFile.h
