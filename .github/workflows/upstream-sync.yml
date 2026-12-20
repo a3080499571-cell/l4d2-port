@@ -1,0 +1,66 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check upstream HEAD
+        id: up
+        run: |
+          SHA=$(curl -s -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/nillerusr/source-engine/commits/master | python3 -c "import sys,json;print(json.load(sys.stdin)['sha'])")
+          OLD=$(cat upstream-pin.txt 2>/dev/null || echo none)
+          echo "sha=$SHA" >> $GITHUB_OUTPUT
+          echo "old=$OLD" >> $GITHUB_OUTPUT
+          if [ "$SHA" = "$OLD" ]; then echo "changed=false" >> $GITHUB_OUTPUT; else echo "changed=true" >> $GITHUB_OUTPUT; fi
+      - name: Summary
+        run: echo "upstream old=${{ steps.up.outputs.old }} new=${{ steps.up.outputs.sha }} changed=${{ steps.up.outputs.changed }}" >> $GITHUB_STEP_SUMMARY
+      - name: Cache toolchain
+        if: steps.up.outputs.changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/android-ndk-r10e
+            /tmp/clang11
+          key: android-toolchain-r10e-clang11-v1
+      - name: Build upstream HEAD baseline
+        if: steps.up.outputs.changed == 'true'
+        id: build
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 pkg-config ccache unzip xz-utils 2>&1 | tail -1 || true
+          cd /tmp
+          [ -d android-ndk-r10e ] || (curl -fL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip && unzip -q ndk.zip)
+          [ -d clang11 ] || (curl -fL --retry 3 -o clang.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz && mkdir clang11 && tar -xJf clang.tar.xz -C clang11 --strip-components=1)
+          rm -rf /tmp/nsrc-sync
+          GIT_LFS_SKIP_SMUDGE=1 git clone --recursive --depth 1 https://github.com/nillerusr/source-engine.git /tmp/nsrc-sync
+          cd /tmp/nsrc-sync
+          export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
+          export PATH=/tmp/clang11/bin:$PATH
+          python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns > /tmp/up_configure.log 2>&1
+          timeout 3600 python3 ./waf build -j4 > /tmp/up_build.log 2>&1
+          echo "upstream_baseline_ok=true" >> $GITHUB_OUTPUT
+      - name: Update pin on success
+        if: steps.up.outputs.changed == 'true' && steps.build.outputs.upstream_baseline_ok == 'true'
+        run: |
+          echo "${{ steps.up.outputs.sha }}" > upstream-pin.txt
+          git config user.email actions@github.com; git config user.name actions
+          git add upstream-pin.txt && git commit -m "chore: upstream-sync -> ${{ steps.up.outputs.sha }}" || true
+          git push || true
+      - name: Upload logs
+        if: always() && steps.up.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-sync-logs
+          path: |
+            /tmp/up_configure.log
+            /tmp/up_build.log
+          retention-days: 3
+          if-no-files-found: ignore
