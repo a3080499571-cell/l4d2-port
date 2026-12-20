@@ -28,6 +28,7 @@ jobs:
         continue-on-error: true
         run: |
           set -e
+          git -C /tmp/nsrc checkout -- game/client/wscript game/server/wscript 2>/dev/null || true
           cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
@@ -38,7 +39,7 @@ jobs:
               s=open(f).read()
               if "'l4d2'" not in s:
                   s=s.replace('games = {\n','games = {\n\t'+ent,1)
-              filt="\ndef _filter_sources(xs):\n\treturn [x for x in xs if x.lower().endswith(('.cpp','.c','.cxx','.cc','.c++','.s','.asm'))]\n"
+              filt="\ndef _filter_sources(xs):\n\timport re\n\tout=[]\n\tfor x in xs:\n\t\tx=re.sub(r'\\$srcdir', '../..', x, flags=re.I)\n\t\tif x.lower().endswith(('.cpp','.c','.cxx','.cc','.c++','.s','.asm')): out.append(x)\n\treturn out\n"
               if '_filter_sources' not in s:
                   s=s.replace('games = {', filt+'\ngames = {',1)
                   s=s.replace('source += game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source += _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
