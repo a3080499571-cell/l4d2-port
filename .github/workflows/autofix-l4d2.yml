@@ -2,7 +2,7 @@ name: autofix-l4d2
 on:
   workflow_dispatch:
 jobs:
-  round2:
+  round3:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -22,16 +22,18 @@ jobs:
         run: |
           cd /tmp/src
           python3 "$GITHUB_WORKSPACE/ci/fix_vpc_parser.py"
-          perl devtools/bin/vpc2linuxmake.pl 2>&1 | tail -30
+          perl devtools/bin/vpc2linuxmake.pl 2>&1 | tail -25
           echo "mak_count=$(find . -name '*.mak' | wc -l)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Try compile filesystem_stdio
         continue-on-error: true
         run: |
           cd /tmp/src
           export SRCROOT=/tmp/src
-          timeout 240 make -C filesystem -f filesystem_stdio.mak all > /tmp/fs_build.log 2>&1 || true
-          grep -m 30 -E 'error:|fatal error|No such file' /tmp/fs_build.log | head -30 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          timeout 300 make -C filesystem -f filesystem_stdio.mak all \
+            CC=gcc CXX=g++ "AR=ar crs" TARGET_PLATFORM=linux64 CFG=release MARCH_TARGET=x86-64 \
+            > /tmp/fs_build.log 2>&1 || true
           echo "fs_errors=$(grep -c 'error:' /tmp/fs_build.log || true)" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -m 25 -E 'error:|fatal error|No such file|No rule to make' /tmp/fs_build.log | head -25 | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Upload log
         if: always()
         uses: actions/upload-artifact@v4
