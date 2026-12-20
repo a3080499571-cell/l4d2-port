@@ -46,6 +46,19 @@ jobs:
                   s=s.replace('source = game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source = _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
               open(f,'w').write(s); print('patched',f)
           PY
+          python3 - <<'PY'
+          import os
+          n=0
+          for root,dirs,files in os.walk('/tmp/nsrc'):
+              if '/.git' in root: continue
+              for f in files:
+                  if f==f.lower(): continue
+                  low=os.path.join(root,f.lower())
+                  if not os.path.exists(low):
+                      try: os.symlink(f, low); n+=1
+                      except FileExistsError: pass
+          print('lowercase symlinks created:', n)
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
