@@ -88,7 +88,8 @@ jobs:
             elif grep -q "fatal error: '" /tmp/build.log; then
               hdr=$(grep -m1 "fatal error: '" /tmp/build.log | sed -n "s/.*fatal error: '\([^']*\)' file not found.*/\1/p")
               echo "ROUND $round missing header=$hdr"
-              cand=$(find /tmp/l4d2 -path "*/$hdr" -type f | head -1)
+              hdrq=$(echo "$hdr" | sed -E 's#^(\.\./)+##; s#^\./##')
+              cand=$(find /tmp/l4d2 -path "*/$hdrq" -type f | head -1)
               if [ -n "$cand" ]; then
                 rel=${cand#/tmp/l4d2/}
                 mkdir -p "$(dirname "/tmp/nsrc/$rel")"
