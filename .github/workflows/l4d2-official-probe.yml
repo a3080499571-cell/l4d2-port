@@ -1,0 +1,38 @@
+name: l4d2-official-probe
+on:
+  workflow_dispatch:
+jobs:
+  ds:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Install deps
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lib32gcc-s1 lib32stdc++6 ca-certificates curl file >/dev/null 2>&1 || true
+      - name: SteamCMD anonymous download DS 222860
+        run: |
+          mkdir -p /tmp/steamcmd && cd /tmp/steamcmd
+          curl -sqL "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz" | tar zxf -
+          timeout 900 ./steamcmd.sh +force_install_dir /tmp/l4d2ds +login anonymous +app_update 222860 validate +quit > /tmp/steamcmd.log 2>&1 || true
+          tail -25 /tmp/steamcmd.log
+          du -sh /tmp/l4d2ds 2>/dev/null || true
+      - name: Analyze official binaries
+        continue-on-error: true
+        run: |
+          cd /tmp/l4d2ds || exit 0
+          echo "=== binaries"; find . -type f \( -name '*.so' -o -name '*.exe' -o -name 'left4dead2' -o -name 'srcds_run' \) | head -40
+          for f in $(find . -type f \( -name '*.so' -o -name 'left4dead2' -o -name 'srcds_linux' \) | head -8); do
+            echo "### $f"; file "$f" 2>/dev/null | head -1; ls -la "$f" 2>/dev/null
+            echo "-- key strings:"; strings -n 6 "$f" | grep -iE 'VEngineClient|IServerGame|vulkan|dxvk|VPROTOCOL|Version' | head -10
+            echo "-- dynsym:"; nm -D "$f" 2>/dev/null | wc -l
+          done
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l4d2-official-probe-logs
+          path: /tmp/steamcmd.log
+          retention-days: 3
+          if-no-files-found: ignore
