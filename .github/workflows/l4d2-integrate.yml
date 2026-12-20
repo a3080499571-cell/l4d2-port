@@ -31,28 +31,39 @@ jobs:
           cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
+          cp -r /tmp/l4d2/common/. /tmp/nsrc/common/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           python3 - <<'PY'
-          import re
           for f,ent in [('/tmp/nsrc/game/client/wscript',"'l4d2': ['client_base.vpc', 'client_left4dead2.vpc'],\n"),('/tmp/nsrc/game/server/wscript',"'l4d2': ['server_base.vpc', 'server_left4dead2.vpc'],\n")]:
               s=open(f).read()
               if "'l4d2'" not in s:
                   s=s.replace('games = {\n','games = {\n\t'+ent,1)
                   open(f,'w').write(s); print('patched',f)
           PY
-          ls /tmp/nsrc/game/client/terror | head -5; ls /tmp/nsrc/game/server/terror | head -5
-      - name: Configure + build l4d2 on aarch64
+      - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
           cd /tmp/nsrc
           export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
           export PATH=/tmp/clang11/bin:$PATH
           python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns --build-games=l4d2 > /tmp/configure.log 2>&1 || true
-          echo "=== configure tail"; tail -20 /tmp/configure.log
-          timeout 2400 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
-          echo "=== first errors"; grep -m 40 -E 'error:|fatal error' /tmp/build.log | head -40 || true
+          for round in $(seq 1 20); do
+            timeout 1200 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
+            if grep -q "source not found:" /tmp/build.log; then
+              line=$(grep -m1 "source not found:" /tmp/build.log)
+              missing=$(echo "$line" | sed -n "s/.*source not found: '\([^']*\)'.*/\1/p")
+              where=$(echo "$line" | sed -n "s/.* in \(\/tmp\/nsrc[^ ]*\).*/\1/p")
+              echo "ROUND $round missing=$missing where=$where"
+              target=$(python3 -c "import os,sys; print(os.path.normpath(os.path.join(sys.argv[1], sys.argv[2])))" "${where:-/tmp/nsrc}" "$missing")
+              rel=${target#/tmp/nsrc/}
+              if [ -f "/tmp/l4d2/$rel" ]; then cp "/tmp/l4d2/$rel" "$target" && echo "copied $rel"; else echo "NOT IN LEAK: $rel"; break; fi
+            else
+              break
+            fi
+          done
+          echo "=== last errors"; grep -m 40 -E 'error:|fatal error' /tmp/build.log | head -40 || true
           echo "build_errors=$(grep -c 'error:' /tmp/build.log || true)"
-          tail -15 /tmp/build.log
+          tail -20 /tmp/build.log
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
