@@ -19,6 +19,13 @@ jobs:
             /tmp/android-ndk-r10e
             /tmp/clang11
           key: android-toolchain-r10e-clang11-v1
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/nsrc/.ccache
+          key: l4d2-ccache-v1-${{ github.run_id }}
+          restore-keys: |
+            l4d2-ccache-v1-
       - name: Clone sources
         run: |
           set -e
@@ -74,7 +81,7 @@ jobs:
           cd /tmp/nsrc
           export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
           export PATH=/tmp/clang11/bin:$PATH
-          python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns --build-games=l4d2 > /tmp/configure.log 2>&1 || true
+          python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns --use-ccache --build-games=l4d2 > /tmp/configure.log 2>&1 || true
           for round in $(seq 1 30); do
             timeout 1200 python3 ./waf build -j4 -k > /tmp/build.log 2>&1 || true
             if grep -q "source not found:" /tmp/build.log; then
