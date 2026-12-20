@@ -51,7 +51,7 @@ jobs:
           cp /tmp/l4d2/public/scenefilecache/sceneimagefile.h /tmp/nsrc/public/scenefilecache/SceneImageFile.h
           python3 - <<'PY'
           for f,ent in [('/tmp/nsrc/game/client/wscript',"'l4d2': ['client_base.vpc', 'client_left4dead2.vpc'],\n"),('/tmp/nsrc/game/server/wscript',"'l4d2': ['server_base.vpc', 'server_left4dead2.vpc'],\n")]:
-              s=open(f).read()
+              s=open(f, encoding='utf-8', errors='ignore').read()
               if "'l4d2'" not in s:
                   s=s.replace('games = {\n','games = {\n\t'+ent,1)
               filt="\ndef _filter_sources(xs):\n\timport re\n\tout=[]\n\tfor x in xs:\n\t\tx=re.sub(r'\\$srcdir', '../..', x, flags=re.I)\n\t\tif x.lower().endswith(('.cpp','.c','.cxx','.cc','.c++','.s','.asm')): out.append(x)\n\treturn out\n"
@@ -59,7 +59,7 @@ jobs:
                   s=s.replace('games = {', filt+'\ngames = {',1)
                   s=s.replace('source += game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source += _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
                   s=s.replace('source = game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source = _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
-              open(f,'w').write(s); print('patched',f)
+              open(f,'w',encoding='utf-8').write(s); print('patched',f)
           PY
           python3 - <<'PY'
           import os
@@ -79,18 +79,18 @@ jobs:
         run: |
           python3 - <<'PY'
           import re
-          p='/tmp/nsrc/public/datamap.h'; s=open(p).read()
+          p='/tmp/nsrc/public/datamap.h'; s=open(p, encoding='utf-8', errors='ignore').read()
           if 'PC_COPYTYPE_COUNT' not in s:
               s=s.replace('#define DATAMAP_H','#define DATAMAP_H\n\nenum { PC_NON_NETWORKED_ONLY = 0, PC_NETWORKED_ONLY, PC_COPYTYPE_COUNT, PC_EVERYTHING = PC_COPYTYPE_COUNT };',1)
-              open(p,'w').write(s); print('patched datamap.h')
-          p='/tmp/nsrc/game/shared/sharedvar.h'; s=open(p).read()
+              open(p,'w',encoding='utf-8').write(s); print('patched datamap.h')
+          p='/tmp/nsrc/game/shared/sharedvar.h'; s=open(p, encoding='utf-8', errors='ignore').read()
           s2=re.sub(r'engine->GetSinglePlayerSharedMemorySpace\([^;]*?\)', 'nullptr', s)
-          if s2!=s: open(p,'w').write(s2); print('patched sharedvar.h')
+          if s2!=s: open(p,'w',encoding='utf-8').write(s2); print('patched sharedvar.h')
           for f in ['/tmp/nsrc/game/client/wscript','/tmp/nsrc/game/server/wscript']:
-              s=open(f).read()
+              s=open(f, encoding='utf-8', errors='ignore').read()
               if 'TEMPLATE_STATIC=static' not in s:
                   s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC=static"]')
-                  open(f,'w').write(s); print('patched defines',f)
+                  open(f,'w',encoding='utf-8').write(s); print('patched defines',f)
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
