@@ -1,0 +1,52 @@
+name: nillerusr-android
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - name: Cache source
+        uses: actions/cache@v4
+        with:
+          path: /tmp/nsrc
+          key: niller-source-v1
+      - name: Clone nillerusr source-engine
+        run: |
+          if [ ! -d /tmp/nsrc/.git ]; then
+            GIT_LFS_SKIP_SMUDGE=1 git clone --recursive --depth 1 https://github.com/nillerusr/source-engine.git /tmp/nsrc
+          fi
+      - name: Toolchain deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 pkg-config ccache unzip xz-utils libtinfo5 2>/dev/null || sudo apt-get install -y -qq python3 pkg-config ccache unzip xz-utils
+          cd /tmp
+          if [ ! -d android-ndk-r10e ]; then
+            curl -fL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip && unzip -q ndk.zip
+          fi
+          if [ ! -d clang11 ]; then
+            curl -fL --retry 3 -o clang.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz && mkdir clang11 && tar -xJf clang.tar.xz -C clang11 --strip-components=1
+          fi
+          ls /tmp/android-ndk-r10e >/dev/null && /tmp/clang11/bin/clang --version | head -1
+      - name: Configure + build aarch64
+        continue-on-error: true
+        run: |
+          cd /tmp/nsrc
+          export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
+          export PATH=/tmp/clang11/bin:$PATH
+          python3 ./waf configure -T release --64bits --togles --android=aarch64,host,21 --disable-warns > /tmp/configure.log 2>&1 || true
+          echo "=== configure tail"; tail -25 /tmp/configure.log
+          timeout 3600 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
+          echo "=== build tail"; tail -30 /tmp/build.log
+          echo "build_errors=$(grep -c 'error:' /tmp/build.log || true)"
+          ls -la build/ 2>/dev/null | head -30
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nillerusr-android-logs
+          path: |
+            /tmp/configure.log
+            /tmp/build.log
+          retention-days: 3
+          if-no-files-found: ignore
