@@ -41,6 +41,47 @@ jobs:
           done
           tar -C /tmp/keylibs -czf /tmp/official_keylibs.tar.gz . 2>/dev/null || true
           ls -la /tmp/keylibs /tmp/official_keylibs.tar.gz 2>/dev/null || true
+      - name: Collect full VK reference pack
+        continue-on-error: true
+        run: |
+          cd /tmp/l4d2ds || exit 0
+          rm -rf /tmp/vkpack && mkdir -p /tmp/vkpack
+          for f in bin/shaderapivk.so bin/libdxvk_d3d9.so bin/shaderapidx9.so bin/libtogl.so bin/shaderapiempty.so bin/shaderapiempty_srv.so bin/stdshader_dx9.so bin/materialsystem.so bin/materialsystem_srv.so bin/engine_srv.so bin/engine.so bin/libSDL2-2.0.so.0 bin/libtier0.so bin/libtier0_srv.so bin/libvstdlib.so bin/libvstdlib_srv.so bin/libsteam_api.so bin/steamclient.so left4dead2/bin/client.so left4dead2/bin/server_srv.so left4dead2/bin/server.so; do
+            [ -f "$f" ] && cp --parents "$f" /tmp/vkpack/ 2>/dev/null || true
+          done
+          cp /tmp/official_report.txt /tmp/vkpack/ 2>/dev/null || true
+          du -sh /tmp/vkpack; find /tmp/vkpack -type f | sort
+      - name: Push VK pack to private repo
+        continue-on-error: true
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,base64,json,urllib.request,urllib.error
+          tok=os.environ.get('GH_PRIV_TOKEN','')
+          if not tok:
+              print('no GH_PRIV_TOKEN'); raise SystemExit(0)
+          full='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          def api(m,p,b=None):
+              req=urllib.request.Request(API+p,data=json.dumps(b).encode() if b is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'dsh'})
+              with urllib.request.urlopen(req,timeout=180) as r: return json.loads(r.read().decode() or '{}')
+          head=api('GET',f'/repos/{full}/git/ref/heads/main')['object']['sha']
+          tree_sha=api('GET',f'/repos/{full}/git/commits/{head}')['tree']['sha']
+          tree=[]
+          for root,dirs,fs in os.walk('/tmp/vkpack'):
+              for fn in sorted(fs):
+                  loc=os.path.join(root,fn); rel=os.path.relpath(loc,'/tmp/vkpack')
+                  data=open(loc,'rb').read()
+                  print('upload',rel,len(data),flush=True)
+                  blob=api('POST',f'/repos/{full}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+                  tree.append({'path':'official/linux-vk/'+rel,'mode':'100644','type':'blob','sha':blob['sha']})
+          if tree:
+              tr=api('POST',f'/repos/{full}/git/trees',{'base_tree':tree_sha,'tree':tree})
+              cm=api('POST',f'/repos/{full}/git/commits',{'message':'official: full Linux Vulkan reference pack from DS 222860','tree':tr['sha'],'parents':[head]})
+              api('PATCH',f'/repos/{full}/git/refs/heads/main',{'sha':cm['sha']})
+              print('committed',cm['sha'])
+          else: print('vkpack empty')
+          PY
       - name: Upload report & key libs
         if: always()
         uses: actions/upload-artifact@v4
@@ -49,5 +90,6 @@ jobs:
           path: |
             /tmp/official_report.txt
             /tmp/official_keylibs.tar.gz
+            /tmp/vkpack
           retention-days: 5
           if-no-files-found: ignore
