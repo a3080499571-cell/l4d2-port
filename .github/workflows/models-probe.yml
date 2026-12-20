@@ -1,0 +1,21 @@
+name: models-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  models: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call GitHub Models
+        run: |
+          for M in openai/gpt-4o-mini meta/llama-3.1-8b-instruct; do
+            echo "=== $M"
+            curl -s -m 60 -o /tmp/resp.json -w 'http=%{http_code}\n' \
+              -H "Authorization: Bearer ${{ github.token }}" \
+              -H "Content-Type: application/json" \
+              -d "{\"model\":\"$M\",\"messages\":[{\"role\":\"user\",\"content\":\"Say OK only.\"}]}" \
+              https://models.github.ai/inference/chat/completions
+            head -c 400 /tmp/resp.json; echo
+          done
