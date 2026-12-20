@@ -1,0 +1,68 @@
+name: translate-sa
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  models: read
+jobs:
+  tr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Translate with GitHub Models
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,time,base64
+          tok=os.environ.get('GH_PRIV_TOKEN','')
+          priv='a3080499571-cell/l4d2-port-src'
+          def gh_get(path):
+              req=urllib.request.Request(f'https://api.github.com/repos/{priv}/contents/{path}',headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github.raw','User-Agent':'x'})
+              return urllib.request.urlopen(req,timeout=60).read().decode('utf-8','ignore')
+          items=json.loads(gh_get('translate/sa_ui_strings.json'))
+          print('items',len(items),flush=True)
+          models=['mistral-ai/codestral-2501','deepseek/deepseek-v3-0324','openai/gpt-4o-mini']
+          out={}
+          B=60
+          def ask(batch):
+              prompt=("Translate these game-launcher UI strings from English to Simplified Chinese. Keep placeholders (%s, %1$s, \\n, ·), file paths, flags, technical tokens unchanged. "
+                      "Return strictly a JSON object mapping each original string (exact) to its Chinese translation; do not omit any key; no code fences, no explanations.\n"+json.dumps(batch,ensure_ascii=False))
+              for m in models:
+                  try:
+                      body=json.dumps({'model':m,'messages':[{'role':'user','content':prompt}],'temperature':0.1})
+                      req=urllib.request.Request('https://models.github.ai/inference/chat/completions',data=body.encode(),
+                          headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json','User-Agent':'translate'},method='POST')
+                      resp=json.loads(urllib.request.urlopen(req,timeout=180).read())
+                      txt=resp['choices'][0]['message']['content'].strip()
+                      if txt.startswith('```'): txt=txt.split('```')[1]; txt=txt[txt.find('{'):]
+                      res=json.loads(txt)
+                      print('batch ok',m,len(res),flush=True); return res
+                  except Exception as e:
+                      print('batch fail',m,str(e)[:120],flush=True); time.sleep(2)
+              return {}
+          for i in range(0,len(items),B):
+              batch=items[i:i+B]
+              r=ask(batch)
+              out.update(r)
+              print('progress',i+len(batch),'/',len(items),flush=True)
+          txt=json.dumps(out,ensure_ascii=False,indent=1)
+          open('/tmp/sa_zh.json','w').write(txt)
+          # push to private repo
+          import base64
+          def api(m,p,b=None):
+              req=urllib.request.Request('https://api.github.com'+p,data=json.dumps(b).encode() if b is not None else None,method=m,
+                  headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'x'})
+              return json.loads(urllib.request.urlopen(req,timeout=60).read().decode() or '{}')
+          head=api('GET',f'/repos/{priv}/git/ref/heads/main')['object']['sha']
+          tr=api('GET',f'/repos/{priv}/git/trees/{head}?recursive=1')['tree']
+          path='translate/sa_zh.json'
+          bl=api('POST',f'/repos/{priv}/git/blobs',{'content':base64.b64encode(txt.encode()).decode(),'encoding':'base64'})
+          base_tree=head
+          tree_sha=api('GET',f'/repos/{priv}/git/commits/{head}')['tree']['sha']
+          trn=api('POST',f'/repos/{priv}/git/trees',{'base_tree':tree_sha,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'/repos/{priv}/git/commits',{'message':'translate: sourceandroid zh map','tree':trn['sha'],'parents':[head]})
+          api('PATCH',f'/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('pushed',len(out),'/',len(items),flush=True)
+          PY
