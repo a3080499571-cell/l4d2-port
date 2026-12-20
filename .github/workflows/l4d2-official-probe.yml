@@ -4,35 +4,50 @@ on:
 jobs:
   ds:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Install deps
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lib32gcc-s1 lib32stdc++6 ca-certificates curl file >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq lib32gcc-s1 lib32stdc++6 ca-certificates curl file binutils >/dev/null 2>&1 || true
       - name: SteamCMD anonymous download DS 222860
         run: |
           mkdir -p /tmp/steamcmd && cd /tmp/steamcmd
           curl -sqL "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz" | tar zxf -
-          timeout 900 ./steamcmd.sh +force_install_dir /tmp/l4d2ds +login anonymous +app_update 222860 validate +quit > /tmp/steamcmd.log 2>&1 || true
-          tail -25 /tmp/steamcmd.log
-          du -sh /tmp/l4d2ds 2>/dev/null || true
-      - name: Analyze official binaries
+          timeout 1200 ./steamcmd.sh +force_install_dir /tmp/l4d2ds +login anonymous +app_update 222860 validate +quit > /tmp/steamcmd.log 2>&1 || true
+          tail -5 /tmp/steamcmd.log; du -sh /tmp/l4d2ds 2>/dev/null || true
+      - name: Full binary analysis report
         continue-on-error: true
         run: |
           cd /tmp/l4d2ds || exit 0
-          echo "=== binaries"; find . -type f \( -name '*.so' -o -name '*.exe' -o -name 'left4dead2' -o -name 'srcds_run' \) | head -40
-          for f in $(find . -type f \( -name '*.so' -o -name 'left4dead2' -o -name 'srcds_linux' \) | head -8); do
-            echo "### $f"; file "$f" 2>/dev/null | head -1; ls -la "$f" 2>/dev/null
-            echo "-- key strings:"; strings -n 6 "$f" | grep -iE 'VEngineClient|IServerGame|vulkan|dxvk|VPROTOCOL|Version' | head -10
-            echo "-- dynsym:"; nm -D "$f" 2>/dev/null | wc -l
+          OUT=/tmp/official_report.txt
+          echo "# Official L4D2 Dedicated Server 222860 analysis" > $OUT
+          echo "## tree (depth3)"; find . -maxdepth 3 -type f | sort | head -300 >> $OUT
+          echo "## all so/exe"; find . -type f \( -name '*.so' -o -name '*.exe' -o -name 'left4dead2' -o -name 'srcds*' \) -printf '%s %p\n' | sort -rn >> $OUT
+          for f in $(find . -type f \( -name '*.so' -o -name 'left4dead2' -o -name 'srcds_linux' \) | sort); do
+            echo "## $f" >> $OUT
+            file "$f" >> $OUT 2>&1
+            readelf -h "$f" 2>/dev/null | grep -E 'Machine|Class' >> $OUT
+            readelf -d "$f" 2>/dev/null | grep NEEDED >> $OUT
+            echo "dynsym=$(nm -D "$f" 2>/dev/null | wc -l)" >> $OUT
+            echo "-- key strings" >> $OUT
+            strings -n 6 "$f" | grep -iE 'VEngineClient|IServerGame|IVEngine|CreateInterface|vulkan|dxvk|VPROTOCOL|BuildID|Exe build|shaderapi|interface_version' | sort -u | head -30 >> $OUT
           done
-      - name: Upload logs
+          wc -l $OUT; head -80 $OUT
+          mkdir -p /tmp/keylibs
+          for f in left4dead2/bin/server_srv.so left4dead2/bin/client.so bin/shaderapivk.so bin/libdxvk_d3d9.so bin/libsteam_api.so bin/materialsystem_srv.so; do
+            [ -f "$f" ] && cp "$f" /tmp/keylibs/ 2>/dev/null || true
+          done
+          tar -C /tmp/keylibs -czf /tmp/official_keylibs.tar.gz . 2>/dev/null || true
+          ls -la /tmp/keylibs /tmp/official_keylibs.tar.gz 2>/dev/null || true
+      - name: Upload report & key libs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: l4d2-official-probe-logs
-          path: /tmp/steamcmd.log
-          retention-days: 3
+          name: official-ds-analysis
+          path: |
+            /tmp/official_report.txt
+            /tmp/official_keylibs.tar.gz
+          retention-days: 5
           if-no-files-found: ignore
