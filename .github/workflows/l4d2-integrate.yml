@@ -92,6 +92,33 @@ jobs:
                   s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC=static"]')
                   open(f,'w',encoding='utf-8').write(s); print('patched defines',f)
           PY
+      - name: Apply L4D2 client type compatibility
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import os, re, shutil
+          NS='/tmp/nsrc'; L='/tmp/l4d2'
+          try:
+              shutil.copy(L+'/public/iclientrenderable.h', NS+'/public/iclientrenderable.h')
+              print('copied iclientrenderable.h')
+          except Exception as e: print('copy err',e)
+          def ensure(path, marker, snippet):
+              try: s=open(path, encoding='utf-8', errors='ignore').read()
+              except Exception as e: print('open err',path,e); return
+              if marker in s: print('already',path,marker); return
+              open(path,'w',encoding='utf-8').write(s+'\n'+snippet+'\n'); print('patched',path,marker)
+          ensure(NS+'/public/engine/IClientLeafSystem.h','RenderableModelType_t',
+                 'enum RenderableTranslucencyType_t { RENDERABLE_IS_OPAQUE = 0, RENDERABLE_IS_TRANSLUCENT, RENDERABLE_IS_TWO_PASS };\nenum RenderableModelType_t { RENDERABLE_MODEL_UNKNOWN_TYPE = -1, RENDERABLE_MODEL_ENTITY = 0, RENDERABLE_MODEL_STUDIOMDL, RENDERABLE_MODEL_STATIC_PROP, RENDERABLE_MODEL_BRUSH };')
+          ensure(NS+'/public/ivrenderview.h','WorldListLeafData_t',
+                 'struct WorldListLeafData_t { unsigned short leafIndex; int16 waterData; unsigned short firstTranslucentSurface; unsigned short translucentSurfaceCount; };')
+          ensure(NS+'/public/icliententitylist.h','EntityCacheInfo_t',
+                 'class IClientNetworkable; struct EntityCacheInfo_t { IClientNetworkable *m_pNetworkable; unsigned short m_BaseEntitiesIndex; unsigned short m_bDormant; };')
+          try:
+              p2=NS+'/game/client/clientleafsystem.h'; t=open(p2,encoding='utf-8',errors='ignore').read()
+              t2=re.sub(r'enum\s+RenderGroup_t\s*\{[^}]*\};', '', t, count=1)
+              if t2!=t: open(p2,'w',encoding='utf-8').write(t2); print('removed duplicate RenderGroup_t')
+          except Exception as e: print('regerr',e)
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
