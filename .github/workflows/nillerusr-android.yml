@@ -34,7 +34,7 @@ jobs:
           cd /tmp/nsrc
           export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
           export PATH=/tmp/clang11/bin:$PATH
-          python3 ./waf configure -T release --64bits --togles --android=aarch64,host,21 --disable-warns > /tmp/configure.log 2>&1 || true
+          python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns > /tmp/configure.log 2>&1 || true
           echo "=== configure tail"; tail -25 /tmp/configure.log
           timeout 3600 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
           echo "=== build tail"; tail -30 /tmp/build.log
