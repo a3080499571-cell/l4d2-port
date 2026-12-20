@@ -38,7 +38,12 @@ jobs:
               s=open(f).read()
               if "'l4d2'" not in s:
                   s=s.replace('games = {\n','games = {\n\t'+ent,1)
-                  open(f,'w').write(s); print('patched',f)
+              filt="\ndef _filter_sources(xs):\n\treturn [x for x in xs if x.lower().endswith(('.cpp','.c','.cxx','.cc','.c++','.s','.asm'))]\n"
+              if '_filter_sources' not in s:
+                  s=s.replace('games = {', filt+'\ngames = {',1)
+                  s=s.replace('source += game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source += _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
+                  s=s.replace('source = game["sources"] + [\'../../public/tier0/memoverride.cpp\']','source = _filter_sources(game["sources"]) + [\'../../public/tier0/memoverride.cpp\']')
+              open(f,'w').write(s); print('patched',f)
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
