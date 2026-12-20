@@ -74,6 +74,24 @@ jobs:
                       except FileExistsError: pass
           print('lowercase symlinks created:', n)
           PY
+      - name: Apply header interface shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re
+          p='/tmp/nsrc/public/datamap.h'; s=open(p).read()
+          if 'PC_COPYTYPE_COUNT' not in s:
+              s=s.replace('#define DATAMAP_H','#define DATAMAP_H\n\nenum { PC_NON_NETWORKED_ONLY = 0, PC_NETWORKED_ONLY, PC_COPYTYPE_COUNT, PC_EVERYTHING = PC_COPYTYPE_COUNT };',1)
+              open(p,'w').write(s); print('patched datamap.h')
+          p='/tmp/nsrc/game/shared/sharedvar.h'; s=open(p).read()
+          s2=re.sub(r'engine->GetSinglePlayerSharedMemorySpace\([^;]*?\)', 'nullptr', s)
+          if s2!=s: open(p,'w').write(s2); print('patched sharedvar.h')
+          for f in ['/tmp/nsrc/game/client/wscript','/tmp/nsrc/game/server/wscript']:
+              s=open(f).read()
+              if 'TEMPLATE_STATIC=static' not in s:
+                  s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC=static"]')
+                  open(f,'w').write(s); print('patched defines',f)
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
