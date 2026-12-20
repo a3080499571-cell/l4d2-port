@@ -1,0 +1,79 @@
+name: ai-fix
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'l4d2-integrate run id (optional)'
+        required: false
+        default: ''
+permissions:
+  contents: read
+  models: read
+  actions: read
+jobs:
+  suggest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Get build log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_RUN: ${{ inputs.run_id }}
+        run: |
+          set -e
+          python3 - <<'PY'
+          import os,json,urllib.request,io,zipfile
+          tok=os.environ['GH_TOKEN']; repo='a3080499571-cell/l4d2-port'
+          run=os.environ.get('IN_RUN','').strip()
+          def api(url,raw=False):
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','User-Agent':'x'})
+              r=urllib.request.urlopen(req,timeout=60); return r.read() if raw else json.loads(r.read())
+          if not run:
+              runs=[r for r in api(f'https://api.github.com/repos/{repo}/actions/workflows/l4d2-integrate.yml/runs?per_page=10')['workflow_runs'] if r['status']=='completed']
+              run=str(runs[0]['id'])
+          arts=api(f'https://api.github.com/repos/{repo}/actions/runs/{run}/artifacts')['artifacts']
+          a=[x for x in arts if x['name']=='l4d2-integrate-logs'][0]
+          z=api(a['archive_download_url'], raw=True)
+          zf=zipfile.ZipFile(io.BytesIO(z))
+          log=''
+          for n in zf.namelist():
+              if n.endswith('build.log'): log=zf.read(n).decode('utf-8','ignore')
+          lines=[l for l in log.splitlines() if 'error:' in l or 'fatal error' in l]
+          seen=[]; kinds=set()
+          for l in lines:
+              msg=l.split('error:')[-1][:160]
+              key=msg[:70]
+              if key not in kinds: kinds.add(key); seen.append(l[:300])
+              if len(seen)>=60: break
+          open('/tmp/errors.txt','w').write('\n'.join(seen))
+          print('run',run,'errors',len(lines),'distinct_sample',len(seen))
+          PY
+      - name: Ask GitHub Models
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request
+          errs=open('/tmp/errors.txt').read()
+          prompt=("You are fixing a C++ Android port: nillerusr/source-engine (Source 2013) compiling leaked L4D2 2011-2012 game code. "
+                  "Here are the first build errors:\n"+errs+"\n\n"
+                  "Group by root cause and give the 5 highest-leverage concrete fixes (which include/typedef/definition to add or change, minimal C++). "
+                  "Be concise; list file paths and code snippets.")
+          body=json.dumps({'model':'openai/gpt-4o-mini','messages':[{'role':'user','content':prompt}],'temperature':0.2})
+          req=urllib.request.Request('https://models.github.ai/inference/chat/completions',data=body.encode(),
+              headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json','User-Agent':'ai-fix'},method='POST')
+          resp=json.loads(urllib.request.urlopen(req,timeout=120).read())
+          txt=resp['choices'][0]['message']['content']
+          open('/tmp/ai_suggestions.txt','w').write(txt)
+          print(txt[:4000])
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('\n```\n'+txt[:8000]+'\n```\n')
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload suggestions
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-fix-suggestions
+          path: |
+            /tmp/errors.txt
+            /tmp/ai_suggestions.txt
+          retention-days: 7
+          if-no-files-found: ignore
