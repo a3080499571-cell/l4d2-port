@@ -33,8 +33,10 @@ jobs:
               run=str(runs[0]['id'])
           arts=api(f'https://api.github.com/repos/{repo}/actions/runs/{run}/artifacts')['artifacts']
           a=[x for x in arts if x['name']=='l4d2-integrate-logs'][0]
-          z=api(a['archive_download_url'], raw=True)
-          zf=zipfile.ZipFile(io.BytesIO(z))
+          url=a['archive_download_url']
+          import subprocess
+          subprocess.run(['curl','-sL','-H','Authorization: Bearer '+tok,'-o','/tmp/logs.zip',url],check=True)
+          zf=zipfile.ZipFile('/tmp/logs.zip')
           log=''
           for n in zf.namelist():
               if n.endswith('build.log'): log=zf.read(n).decode('utf-8','ignore')
