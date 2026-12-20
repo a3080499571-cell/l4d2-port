@@ -34,6 +34,7 @@ jobs:
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/common/. /tmp/nsrc/common/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
+          sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
           python3 - <<'PY'
           for f,ent in [('/tmp/nsrc/game/client/wscript',"'l4d2': ['client_base.vpc', 'client_left4dead2.vpc'],\n"),('/tmp/nsrc/game/server/wscript',"'l4d2': ['server_base.vpc', 'server_left4dead2.vpc'],\n")]:
               s=open(f).read()
