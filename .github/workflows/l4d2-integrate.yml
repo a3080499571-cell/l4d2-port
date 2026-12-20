@@ -68,7 +68,7 @@ jobs:
           export ANDROID_NDK_HOME=/tmp/android-ndk-r10e NDK_HOME=/tmp/android-ndk-r10e
           export PATH=/tmp/clang11/bin:$PATH
           python3 ./waf configure -T release --togles --android=aarch64,host,21 --disable-warns --build-games=l4d2 > /tmp/configure.log 2>&1 || true
-          for round in $(seq 1 20); do
+          for round in $(seq 1 30); do
             timeout 1200 python3 ./waf build -j4 > /tmp/build.log 2>&1 || true
             if grep -q "source not found:" /tmp/build.log; then
               line=$(grep -m1 "source not found:" /tmp/build.log)
@@ -78,6 +78,17 @@ jobs:
               target=$(python3 -c "import os,sys; print(os.path.normpath(os.path.join(sys.argv[1], sys.argv[2])))" "${where:-/tmp/nsrc}" "$missing")
               rel=${target#/tmp/nsrc/}
               if [ -f "/tmp/l4d2/$rel" ]; then cp "/tmp/l4d2/$rel" "$target" && echo "copied $rel"; else echo "NOT IN LEAK: $rel"; break; fi
+            elif grep -q "fatal error: '" /tmp/build.log; then
+              hdr=$(grep -m1 "fatal error: '" /tmp/build.log | sed -n "s/.*fatal error: '\([^']*\)' file not found.*/\1/p")
+              echo "ROUND $round missing header=$hdr"
+              cand=$(find /tmp/l4d2 -path "*/$hdr" -type f | head -1)
+              if [ -n "$cand" ]; then
+                rel=${cand#/tmp/l4d2/}
+                mkdir -p "$(dirname "/tmp/nsrc/$rel")"
+                cp "$cand" "/tmp/nsrc/$rel" && echo "copied header $rel"
+              else
+                echo "HEADER NOT IN LEAK: $hdr"; break
+              fi
             else
               break
             fi
