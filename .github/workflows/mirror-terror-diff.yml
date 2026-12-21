@@ -1,0 +1,209 @@
+name: mirror-terror-diff
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Download both source tarballs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o /tmp/terror.tar.gz https://api.github.com/repos/Hayasaka089/l4d3_l4dleakcsgo/tarball/main
+          curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o /tmp/leak.tar.gz https://api.github.com/repos/3kh0/left-4-dead-2/tarball/main
+          ls -lh /tmp/terror.tar.gz /tmp/leak.tar.gz
+          mkdir -p /tmp/terror /tmp/leak
+          tar -xzf /tmp/terror.tar.gz -C /tmp/terror --strip-components=1 &
+          tar -xzf /tmp/leak.tar.gz -C /tmp/leak --strip-components=1 &
+          wait
+          du -sh /tmp/terror /tmp/leak
+      - name: Analyze, diff, upload to private repo
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,subprocess,hashlib,urllib.request,urllib.error,base64,time,re,urllib.parse
+          from collections import Counter,defaultdict
+          tok=os.environ['GH_PRIV_TOKEN']; priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          T='/tmp/terror'; L='/tmp/leak'
+          def walk(root):
+              out={}
+              for dp,dn,fn in os.walk(root):
+                  dn[:] = [d for d in dn if d not in ('.git',)]
+                  for f in fn:
+                      p=os.path.join(dp,f); rel=os.path.relpath(p,root).replace(os.sep,'/')
+                      out[rel]=p
+              return out
+          tf=walk(T); lf=walk(L)
+          print('T files',len(tf),'L files',len(lf),flush=True)
+          def dirsize(files,pref):
+              c=0; sz=0
+              for k,v in files.items():
+                  if k.startswith(pref):
+                      c+=1; sz+=os.path.getsize(v)
+              return c,sz
+          topT=Counter(k.split('/')[0] for k in tf); topL=Counter(k.split('/')[0] for k in lf)
+          # terror dirs
+          dirs=['game/client/terror','game/server/terror','game/shared/terror']
+          def tfiles(files,d):
+              return {k[len(d)+1:]:v for k,v in files.items() if k.startswith(d+'/')}
+          cmp_summary={}
+          topdiffs=[]; addedT=[]; removedL=[]; all_tf=set(); all_lf=set()
+          for d in dirs:
+              a=tfiles(tf,d); b=tfiles(lf,d)
+              all_tf |= set(a); all_lf |= set(b)
+              same=0; diff=0; dl=0
+              for rel in sorted(set(a)&set(b)):
+                  same_blob=open(a[rel],'rb').read()==open(b[rel],'rb').read()
+                  if same_blob: same+=1; continue
+                  diff+=1
+                  try:
+                      p=subprocess.run(['diff','-U0','--strip-trailing-cr',b[rel],a[rel]],capture_output=True,text=True,timeout=10,errors='ignore')
+                      add=sum(1 for x in p.stdout.split('\n') if x.startswith('+') and not x.startswith('+++'))
+                      rem=sum(1 for x in p.stdout.split('\n') if x.startswith('-') and not x.startswith('---'))
+                  except Exception: add=rem=0
+                  dl+=add+rem
+                  topdiffs.append((add+rem,add,rem,d+'/'+rel))
+              only_t=sorted(set(a)-set(b)); only_l=sorted(set(b)-set(a))
+              cmp_summary[d]={'T_files':len(a),'L_files':len(b),'identical':same,'diff':diff,'only_T':len(only_t),'only_L':len(only_l),'diff_lines':dl}
+              addedT += [d+'/'+x for x in only_t]; removedL += [d+'/'+x for x in only_l]
+              print(d,cmp_summary[d],flush=True)
+          topdiffs.sort(reverse=True)
+          # critical headers comparison (T vs L)
+          crit=['public/ivrenderview.h','public/iclientrenderable.h','public/icliententitylist.h','public/datamap.h','public/scenefilecache/SceneImageFile.h','public/scenefilecache/sceneimagefile.h','game/shared/sharedvar.h','game/client/clientleafsystem.h']
+          crit_rows=[]
+          for f in crit:
+              inT=f in tf; inL=f in lf
+              row={'file':f,'in_T':inT,'in_L':inL}
+              if inT:
+                  txt=open(tf[f],'r',errors='ignore').read()
+                  row['T_lines']=txt.count('\n')+1
+                  row['T_marks']={k:txt.count(k) for k in ('WorldListLeafData_t','IClientAlphaProperty','IClientRenderable','IHandleEntity','CNetworkVarBase','TEMPLATE_STATIC','PLATFORM_64BITS','_WIN64','intptr_t','uintptr_t')}
+              if inL:
+                  txt=open(lf[f],'r',errors='ignore').read()
+                  row['L_lines']=txt.count('\n')+1
+                  row['L_marks']={k:txt.count(k) for k in ('WorldListLeafData_t','IClientAlphaProperty','IClientRenderable','IHandleEntity','CNetworkVarBase','TEMPLATE_STATIC','PLATFORM_64BITS','_WIN64','intptr_t','uintptr_t')}
+              crit_rows.append(row)
+          # marker counts in T key dirs vs L
+          keydirs=['game/client/terror/','game/server/terror/','game/shared/terror/','public/','tier0/','tier1/','engine/']
+          pats=[b'PLATFORM_64BITS',b'_WIN64',b'intptr_t',b'uintptr_t',b'uintptr',b'static_assert',b'TEMPLATE_STATIC',b'#ifdef TERROR',b'TERROR',b'IClientRenderable',b'IHandleEntity',b'CNetworkVarBase',b'WorldListLeafData_t',b'IClientAlphaProperty']
+          mk={}
+          for root,files,label in ((T,tf,'T'),(L,lf,'L')):
+              for d in keydirs:
+                  for k,v in files.items():
+                      if not k.startswith(d): continue
+                      try:
+                          if os.path.getsize(v)>4*1024*1024: continue
+                          data=open(v,'rb').read()
+                      except Exception: continue
+                      for p in pats:
+                          if p in data:
+                              e=mk.setdefault(p.decode(),{'T':0,'L':0,'Tfiles':set()})
+                              e[label]+=data.count(p)
+                              if label=='T': e['Tfiles'].add(k)
+          # sample 64bit lines in T public headers
+          samples=[]
+          for f in ('public/ivrenderview.h','public/iclientrenderable.h'):
+              if f in tf:
+                  for i,line in enumerate(open(tf[f],errors='ignore').read().split('\n'),1):
+                      if any(x in line for x in ('PLATFORM_64BITS','uintptr_t','intptr_t','static_assert','_WIN64')):
+                          samples.append(f'{f}:{i}: {line.strip()[:140]}')
+          # write report
+          def hs(n):
+              for u in ['B','KB','MB','GB']:
+                  if n<1024 or u=='GB': return f'{n:.1f} {u}' if u!='B' else f'{n} B'
+                  n/=1024.0
+          R=[]
+          R.append('# everything-terror (Hayasaka089/l4d3_l4dleakcsgo) 对 L4D2 2012 泄露树的 x64 参考分析')
+          R.append('')
+          R.append(f'- 时间：{time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime())}')
+          R.append('- Hayasaka089/l4d3_l4dleakcsgo main `378da633` (2026-12-14)：L4D2 restoration on CS:GO Branch x64，VS2022 工程，无 LICENSE')
+          R.append('- 3kh0/left-4-dead-2 main `8def7b6f` (2026-12-05)：本项目当前使用的 L4D2 2012 泄露源码基线')
+          R.append('- 完整仓库 tar 与关键目录 tar 已作为私有 Release `everything-terror-source` 附件上传；本报告与 manifest 已提交私有库')
+          R.append('')
+          R.append('## 1. 仓库规模对比')
+          R.append('| 顶层目录 | Hayasaka 文件数 | 3kh0 文件数 |')
+          R.append('|---|---:|---:|')
+          for k in sorted(set(topT)|set(topL),key=lambda x:-topT.get(x,0))[:25]: R.append(f'| `{k}` | {topT.get(k,0)} | {topL.get(k,0)} |')
+          R.append(f'| **合计** | {len(tf)} | {len(lf)} |')
+          R.append('')
+          R.append('## 2. Terror 游戏代码目录差异（Hayasaka T vs 3kh0 L）')
+          R.append('| 目录 | T 文件 | L 文件 | 相同 | 不同 | 仅 T | 仅 L | diff 行数 |')
+          R.append('|---|---:|---:|---:|---:|---:|---:|---:|')
+          for d,v in cmp_summary.items(): R.append(f"| `{d}` | {v['T_files']} | {v['L_files']} | {v['identical']} | {v['diff']} | {v['only_T']} | {v['only_L']} | {v['diff_lines']} |")
+          R.append('')
+          R.append('### 差异最大的文件 Top 40（T 相对 L 增删行数）')
+          R.append('| 增删合计 | + | - | 文件 |')
+          R.append('|---:|---:|---:|---|')
+          for tot,add,rem,p in topdiffs[:40]: R.append(f'| {tot} | {add} | {rem} | `{p}` |')
+          R.append('')
+          R.append('### 仅 Hayasaka 有的 Terror 文件（前 40）')
+          R.append(', '.join(f'`{p}`' for p in addedT[:40]))
+          R.append('')
+          R.append('### 仅 3kh0 有的 Terror 文件（前 40）')
+          R.append(', '.join(f'`{p}`' for p in removedL[:40]))
+          R.append('')
+          R.append('## 3. 我们当前报错头文件在 Hayasaka 树中的情况')
+          R.append('| 文件 | T 行数 | L 行数 | T 关键符号计数 | L 关键符号计数 |')
+          R.append('|---|---:|---:|---|---|')
+          for r in crit_rows:
+              R.append(f"| `{r['file']}` | {r.get('T_lines','-')} | {r.get('L_lines','-')} | {json.dumps(r.get('T_marks',{}),ensure_ascii=False)} | {json.dumps(r.get('L_marks',{}),ensure_ascii=False)} |")
+          R.append('')
+          R.append('## 4. 64 位/接口相关标记计数（T vs L）')
+          R.append('| 标记 | T 次数 | L 次数 | T 文件数 |')
+          R.append('|---|---:|---:|---:|')
+          for k,v in sorted(mk.items(),key=lambda x:-x[1]['T']): R.append(f"| `{k}` | {v['T']} | {v['L']} | {len(v['Tfiles'])} |")
+          R.append('')
+          R.append('### T public 头文件中 64 位相关行样例')
+          for s in samples[:30]: R.append(f'- `{s}`')
+          R.append('')
+          R.append('## 5. 使用建议')
+          R.append('- 该仓库仅供 64 位适配写法参考：它以 CS:GO 分支引擎为底，接口比我们的 nillerusr Source 2013 新，整树直接覆盖行不通。')
+          R.append('- 优先对照 `game/{client,server,shared}/terror` 中 diff 最大的文件，以及 `public/` 头文件对上述报错符号的处理。')
+          R.append('- 具体补丁建议由下一步人工/AI 按此表逐项提取。')
+          report='\n'.join(R)
+          open('/tmp/report.md','w').write(report)
+          print(report[:6000],flush=True)
+          # manifest
+          manifest={'generated_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),'T_repo':'Hayasaka089/l4d3_l4dleakcsgo@378da633','L_repo':'3kh0/left-4-dead-2@8def7b6f','counts':{'T_files':len(tf),'L_files':len(lf)},'terror':cmp_summary,'top_diffs':[{'file':p,'total':t,'add':a,'rem':r} for t,a,r,p in topdiffs[:200]],'only_T':addedT,'only_L':removedL,'critical':crit_rows,'markers':{k:{'T':v['T'],'L':v['L'],'T_files':sorted(v['Tfiles'])[:50]} for k,v in mk.items()}}
+          def api(m,url,body=None,headers=None,raw=False):
+              h={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','User-Agent':'x','Content-Type':'application/json'}
+              if headers: h.update(headers)
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers=h)
+              with urllib.request.urlopen(r,timeout=600) as f:
+                  b=f.read(); return json.loads(b.decode() or '{}') if not raw else b
+          # private release
+          ptag='everything-terror-source'
+          try: prel=api('GET',f'{API}/repos/{priv}/releases/tags/{ptag}')
+          except urllib.error.HTTPError as e:
+              if e.code!=404: raise
+              prel=api('POST',f'{API}/repos/{priv}/releases',{'tag_name':ptag,'name':'everything-terror source mirror (Hayasaka089/l4d3_l4dleakcsgo)','body':'Mirror of https://github.com/Hayasaka089/l4d3_l4dleakcsgo main 378da633 (CS:GO branch x64, L4D2 Terror restoration). Full tar + key dirs tar. Reference only.','draft':False,'prerelease':False})
+          print('release',prel['id'],flush=True)
+          existing={a['name'] for a in prel.get('assets',[])}
+          upload=prel['upload_url'].split('{')[0]
+          # key dirs tar
+          subprocess.run(['tar','-czf','/tmp/terror-key.tar.gz','-C',T,'game/client/terror','game/server/terror','game/shared/terror','public','tier0','tier1','engine','vpc_scripts'],check=False)
+          assets=[('/tmp/terror.tar.gz','l4d3_l4dleakcsgo-main-378da633.tar.gz'),('/tmp/terror-key.tar.gz','terror-key-dirs-378da633.tar.gz')]
+          for path,name in assets:
+              if not os.path.exists(path): print('missing',path); continue
+              if name in existing: print('skip',name); continue
+              data=open(path,'rb').read()
+              print('uploading',name,len(data),flush=True)
+              req=urllib.request.Request(upload+'?'+urllib.parse.urlencode({'name':name}),data=data,method='POST',headers={'Authorization':'Bearer '+tok,'Content-Type':'application/octet-stream','User-Agent':'x'})
+              with urllib.request.urlopen(req,timeout=900) as f2: print('uploaded',name,len(f2.read()),flush=True)
+          # commit docs+manifest
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']
+          bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          ents=[]
+          for path,text in (('docs/TERROR-X64-REFERENCE.md',report),('reference/everything-terror/manifest.json',json.dumps(manifest,ensure_ascii=False,indent=1))):
+              bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(text.encode()).decode(),'encoding':'base64'})
+              ents.append({'path':path,'mode':'100644','type':'blob','sha':bl['sha']})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':ents})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: mirror everything-terror (Hayasaka089) and add L4D2 x64 reference diff report','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'],flush=True)
+          PY
