@@ -1,0 +1,96 @@
+name: mirror-reborn-release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Source release tag'
+        required: true
+        default: 'v0.6.3'
+      src_repo:
+        description: 'Source repository'
+        required: true
+        default: 'QiaoKes/L4D2-Reborn'
+permissions:
+  contents: read
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Mirror release assets to private repo
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+          SRC_REPO: ${{ inputs.src_repo }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,urllib.parse,hashlib,time,base64
+          tok=os.environ['GH_PRIV_TOKEN']; src=os.environ['SRC_REPO']; tag=os.environ['TAG']
+          priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          def api(m,url,body=None,headers=None,raw=False):
+              h={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','User-Agent':'mirror','Content-Type':'application/json'}
+              if headers: h.update(headers)
+              data=json.dumps(body).encode() if body is not None else None
+              r=urllib.request.Request(url,data=data,method=m,headers=h)
+              with urllib.request.urlopen(r,timeout=300) as f:
+                  b=f.read()
+                  return b if raw else (json.loads(b.decode() or '{}') if b else {})
+          rel=api('GET',f'{API}/repos/{src}/releases/tags/{tag}')
+          print('source release',rel['tag_name'],rel['published_at'],'assets',[(a['name'],a['size']) for a in rel['assets']],flush=True)
+          work='/tmp/reborn'; os.makedirs(work,exist_ok=True)
+          local=[]
+          for a in rel['assets']:
+              dest=os.path.join(work,a['name'])
+              req=urllib.request.Request(a['url'],headers={'Authorization':'Bearer '+tok,'Accept':'application/octet-stream','User-Agent':'mirror'})
+              h=hashlib.sha256(); n=0
+              with urllib.request.urlopen(req,timeout=600) as f, open(dest,'wb') as o:
+                  while True:
+                      chunk=f.read(1<<20)
+                      if not chunk: break
+                      o.write(chunk); h.update(chunk); n+=len(chunk)
+              print('downloaded',a['name'],n,flush=True)
+              local.append((dest,a['name'],n,h.hexdigest()))
+          chk={n.lower():h for d,n,s,h in local}
+          for d,n,s,h in local:
+              if n.endswith('.sha256'):
+                  expect=open(d).read().strip().split()[0].lower()
+                  base=n[:-7]
+                  got=chk.get(base.lower())
+                  print('verify',base,'expect',expect,'got',got,'OK' if expect==got else 'MISMATCH',flush=True)
+                  if got and expect!=got: raise SystemExit('sha256 mismatch for '+base)
+          ptag='reborn-'+tag
+          try:
+              prel=api('GET',f'{API}/repos/{priv}/releases/tags/{ptag}')
+          except urllib.error.HTTPError as e:
+              if e.code!=404: raise
+              prel=None
+          if not prel:
+              meta={'tag_name':ptag,'name':'L4D2 Reborn '+tag+' (mirror of '+src+')','body':f'Mirror of https://github.com/{src}/releases/tag/{tag} (published {rel["published_at"]})\nsource commit: '+str(rel.get('target_commitish')),'draft':False,'prerelease':False}
+              prel=api('POST',f'{API}/repos/{priv}/releases',meta)
+              print('created release',prel['id'],flush=True)
+          else:
+              print('reuse release',prel['id'],flush=True)
+          existing={a['name'] for a in prel.get('assets',[])}
+          upload=prel['upload_url'].split('{')[0]
+          for d,n,s,h in local:
+              if n in existing: print('skip existing',n); continue
+              q=urllib.parse.urlencode({'name':n})
+              with open(d,'rb') as f: data=f.read()
+              req=urllib.request.Request(upload+'?'+q,data=data,method='POST',headers={'Authorization':'Bearer '+tok,'Content-Type':'application/octet-stream','User-Agent':'mirror'})
+              try:
+                  with urllib.request.urlopen(req,timeout=900) as f2: res=json.loads(f2.read())
+                  print('uploaded',n,res.get('size'),flush=True)
+              except urllib.error.HTTPError as e:
+                  print('upload FAIL',n,e.code,e.read()[:300],flush=True); raise
+          meta_doc={'source_repo':src,'source_tag':tag,'source_published_at':rel['published_at'],'mirrored_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),'private_release_tag':ptag,'assets':[{'name':n,'size':s,'sha256':h} for d,n,s,h in local]}
+          def gh(m,path,body=None):
+              return api(m,f'{API}/repos/{priv}{path}',body)
+          head=gh('GET','/git/ref/heads/main')['object']['sha']
+          bt=gh('GET','/git/commits/'+head)['tree']['sha']
+          path='reference/L4D2-Reborn-RELEASE.json'
+          bl=gh('POST','/git/blobs',{'content':base64.b64encode(json.dumps(meta_doc,indent=1).encode()).decode(),'encoding':'base64'})
+          tr=gh('POST','/git/trees',{'base_tree':bt,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=gh('POST','/git/commits',{'message':f'reference: mirror L4D2-Reborn {tag} release metadata','tree':tr['sha'],'parents':[head]})
+          gh('PATCH','/git/refs/heads/main',{'sha':cm['sha']})
+          print('metadata committed',cm['sha'],flush=True)
+          PY
