@@ -33,7 +33,7 @@ jobs:
                   return b if raw else (json.loads(b.decode() or '{}') if b else {})
           rel=api('GET',f'{API}/repos/{priv}/releases/tags/{tag}')
           assets={a['name']:a for a in rel['assets']}
-          zpath='/tmp/reborn.zip'
+          zpath='/tmp/left4dead2-x64.zip'
           for name in ('left4dead2-x64.zip','left4dead2-x64.zip.sha256'):
               if name not in assets: raise SystemExit('missing asset '+name)
               a=assets[name]; dest='/tmp/'+name
