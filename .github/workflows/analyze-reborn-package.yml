@@ -1,0 +1,196 @@
+name: analyze-reborn-package
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Private release tag'
+        required: true
+        default: 'reborn-v0.6.3'
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Analyze mirrored package vs public source
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 -m pip install --quiet pefile
+          python3 - <<'PY'
+          import os,json,zipfile,hashlib,struct,urllib.request,urllib.error,base64,time,subprocess,re
+          tok=os.environ['GH_PRIV_TOKEN']; tag=os.environ['TAG']
+          priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          def api(m,url,body=None,headers=None,raw=False):
+              h={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','User-Agent':'analyze','Content-Type':'application/json'}
+              if headers: h.update(headers)
+              data=json.dumps(body).encode() if body is not None else None
+              r=urllib.request.Request(url,data=data,method=m,headers=h)
+              with urllib.request.urlopen(r,timeout=600) as f:
+                  b=f.read()
+                  return b if raw else (json.loads(b.decode() or '{}') if b else {})
+          rel=api('GET',f'{API}/repos/{priv}/releases/tags/{tag}')
+          assets={a['name']:a for a in rel['assets']}
+          zpath='/tmp/reborn.zip'
+          for name in ('left4dead2-x64.zip','left4dead2-x64.zip.sha256'):
+              if name not in assets: raise SystemExit('missing asset '+name)
+              a=assets[name]; dest='/tmp/'+name
+              req=urllib.request.Request(a['url'],headers={'Authorization':'Bearer '+tok,'Accept':'application/octet-stream','User-Agent':'analyze'})
+              with urllib.request.urlopen(req,timeout=600) as f, open(dest,'wb') as o:
+                  while True:
+                      c=f.read(1<<20)
+                      if not c: break
+                      o.write(c)
+          sha=hashlib.sha256(open(zpath,'rb').read()).hexdigest()
+          expect=open('/tmp/left4dead2-x64.zip.sha256').read().strip().split()[0].lower()
+          z=zipfile.ZipFile(zpath); infos=z.infolist()
+          print('sha256',sha,'expect',expect,'match',sha==expect,flush=True)
+          outdir='/tmp/pkg'; os.makedirs(outdir,exist_ok=True)
+          z.extractall(outdir)
+          total_u=sum(i.file_size for i in infos); total_c=sum(i.compress_size for i in infos)
+          # structure
+          top={}; second={}; ext={}
+          for i in infos:
+              if i.is_dir(): continue
+              parts=i.filename.replace('\\','/').split('/')
+              k=parts[0]; top[k]=[top.get(k,[0,0])[0]+1, top.get(k,[0,0])[1]+i.file_size]
+              k2='/'.join(parts[:2]); second[k2]=[second.get(k2,[0,0])[0]+1, second.get(k2,[0,0])[1]+i.file_size]
+              e=os.path.splitext(i.filename)[1].lower() or '(none)'; ext.setdefault(e,[0,0]); ext[e][0]+=1; ext[e][1]+=i.file_size
+          largest=sorted([(i.file_size,i.filename) for i in infos if not i.is_dir()],reverse=True)[:40]
+          files=[i for i in infos if not i.is_dir()]
+          print('files',len(files),'dirs',sum(1 for i in infos if i.is_dir()),'uncompressed',total_u,'compressed',total_c,flush=True)
+          # PE scan
+          pes=[]
+          try:
+              import pefile
+          except Exception as e:
+              pefile=None; print('no pefile',e)
+          for i in files:
+              p=os.path.join(outdir,i.filename.replace('\\','/'))
+              if not os.path.isfile(p): continue
+              with open(p,'rb') as f:
+                  if f.read(2)!=b'MZ': continue
+              d={'path':i.filename,'size':i.file_size}
+              if pefile:
+                  try:
+                      pe=pefile.PE(p,fast_load=True)
+                      pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT'],pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT'],pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DEBUG'],pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+                      d['machine']=hex(pe.FILE_HEADER.Machine); d['subsystem']=pe.OPTIONAL_HEADER.Subsystem; d['timestamp']=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(pe.FILE_HEADER.TimeDateStamp)); d['size_of_image']=pe.OPTIONAL_HEADER.SizeOfImage
+                      d['signed']=getattr(pe,'SECURITY_DIRECTORY',None) is not None and getattr(pe.SECURITY_DIRECTORY,'Size',0)>0
+                      d['imports']=sorted({e.dll.decode('utf-8','ignore').lower() for e in getattr(pe,'DIRECTORY_ENTRY_IMPORT',[]) if e.dll})
+                      exps=[]
+                      if hasattr(pe,'DIRECTORY_ENTRY_EXPORT'):
+                          exps=[(s.name.decode('utf-8','ignore') if s.name else '#'+str(s.ordinal)) for s in pe.DIRECTORY_ENTRY_EXPORT.symbols]
+                      d['exports_count']=len(exps); d['exports']=exps[:80]
+                      pdb=[e.entry for e in getattr(pe,'DIRECTORY_ENTRY_DEBUG',[]) if getattr(e,'entry',None) and hasattr(e.entry,'PdbFileName')]
+                      d['pdb']=[x.PdbFileName.rstrip(b'\0').decode('utf-8','ignore') for x in pdb]
+                      ver={}
+                      if hasattr(pe,'FileInfo'):
+                          for fi in pe.FileInfo:
+                              for f in (fi if isinstance(fi,list) else [fi]):
+                                  if hasattr(f,'StringTable'):
+                                      for st in f.StringTable:
+                                          for k,v in st.entries.items(): ver[k.decode('utf-8','ignore')]=v.decode('utf-8','ignore')
+                      d['version']={k:ver[k] for k in list(ver)[:20]}
+                      pe.close()
+                  except Exception as e:
+                      d['pe_error']=str(e)[:200]
+              pes.append(d)
+          # markers scan
+          markers=[b'minimap',b'Reborn',b'reborn',b'L4N',b'GVHBOX',b'guidance',b'nav_incremental',b'config_x64',b'autoexec_x64',b'left4dead2_x64',b'SourceVRPort',b'nillerusr',b'mm_create',b'mm_version',b'mm_render',b'mm_step',b'mm_destroy',b'MM_ABI',b'GPL',b'SPDX',b'Steam',b'pak01',b'workshop',b'Valve',b'build',b'Atlas']
+          mk={m.decode():{'count':0,'files':set()} for m in markers}
+          for i in files:
+              if i.file_size>200*1024*1024: continue
+              p=os.path.join(outdir,i.filename.replace('\\','/'))
+              if not os.path.isfile(p): continue
+              data=open(p,'rb').read()
+              for m in markers:
+                  c=data.count(m)
+                  if c: mk[m.decode()]['count']+=c; mk[m.decode()]['files'].add(i.filename)
+          # vpk check
+          vpk=[]
+          for i in files:
+              if i.filename.lower().endswith('.vpk'):
+                  p=os.path.join(outdir,i.filename.replace('\\','/'))
+                  sig=open(p,'rb').read(4)
+                  vpk.append((i.filename,i.file_size,sig.hex()))
+          # source files in package
+          srcins=[i.filename for i in files if i.filename.lower().endswith(('.h','.hpp','.c','.cpp','.cc','.lua','.md','.pdb','.lib','.txt'))]
+          ext_s=['.vpk','.bsp','.vtf','.vmt','.mdl','.vvd','.vtx','.wav','.mp3','.pdb','.lib','.h','.cpp']
+          ext_summary={e:ext.get(e,[0,0]) for e in ext_s}
+          esc=lambda s:str(s).replace('|','\\|').replace('\n',' ')
+          def humansize(n):
+              for u in ['B','KB','MB','GB']:
+                  if n<1024 or u=='GB': return f'{n:.1f} {u}' if u!='B' else f'{n} B'
+                  n/=1024.0
+          # report
+          L=[]
+          L.append('# L4D2 Reborn 包体与源码核验报告')
+          L.append('')
+          L.append(f'- 时间：{time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime())}')
+          L.append(f'- 私有 Release：`{tag}`（资产 `left4dead2-x64.zip`）')
+          L.append(f'- SHA-256：`{sha}`（与发布方 .sha256 {"一致" if sha==expect else "不一致"}）')
+          L.append(f'- 压缩包：{humansize(os.path.getsize(zpath))}，解压后 {humansize(total_u)}，{len(files)} 个文件 / {sum(1 for i in infos if i.is_dir())} 个目录')
+          L.append('')
+          L.append('## 1. 顶层结构（前 30 项）')
+          L.append('| 路径 | 文件数 | 解压大小 |')
+          L.append('|---|---:|---:|')
+          for k,v in sorted(second.items(),key=lambda x:-x[1][1])[:30]: L.append(f'| `{esc(k)}` | {v[0]} | {humansize(v[1])} |')
+          L.append('')
+          L.append('## 2. 扩展名分布（Top 25）')
+          L.append('| 扩展名 | 文件数 | 大小 |')
+          L.append('|---|---:|---:|')
+          for k,v in sorted(ext.items(),key=lambda x:-x[1][1])[:25]: L.append(f'| `{esc(k)}` | {v[0]} | {humansize(v[1])} |')
+          L.append('')
+          L.append('## 3. 最大文件（Top 30）')
+          L.append('| 大小 | 路径 |')
+          L.append('|---:|---|')
+          for s,p in largest[:30]: L.append(f'| {humansize(s)} | `{esc(p)}` |')
+          L.append('')
+          L.append('## 4. PE 可执行文件清单')
+          L.append('| 文件 | 大小 | 架构/子系统 | 时间 | 导出数 | 导入 DLL | PDB 路径 | 版本 |')
+          L.append('|---|---:|---|---|---:|---|---|---|')
+          for d in pes:
+              v=d.get('version',{}); vv='; '.join(f'{k}={v[k]}' for k in ('ProductName','FileDescription','FileVersion','ProductVersion','CompanyName','OriginalFilename') if k in v)
+              L.append(f"| `{esc(d['path'])}` | {humansize(d['size'])} | {d.get('machine','?')}/{d.get('subsystem','?')} | {d.get('timestamp','?')} | {d.get('exports_count','?')} | {esc(', '.join(d.get('imports',[]))[:160])} | {esc('; '.join(d.get('pdb',[]))[:120])} | {esc(vv[:200])} |")
+          L.append('')
+          mm=[d for d in pes if any(x.startswith('mm_') for x in d.get('exports',[]))]
+          L.append('## 5. 源码与包体对应证据')
+          L.append('')
+          L.append('- 公开源码 `src/minimap.h` 定义的导出符号：`mm_version` / `mm_create` / `mm_step` / `mm_render` / `mm_destroy`')
+          if mm:
+              for d in mm: L.append(f"- 包内 `{esc(d['path'])}` 导出：{esc(', '.join(d['exports']))}")
+          else:
+              L.append('- 包内未发现导出 `mm_*` 符号的 PE（可能静态链接或符号被裁剪）。')
+          L.append('')
+          L.append('| 标记 | 命中次数 | 文件数 | 样例文件 |')
+          L.append('|---|---:|---:|---|')
+          for k,v in sorted(mk.items()):
+              if v['count']: L.append(f"| `{esc(k)}` | {v['count']} | {len(v['files'])} | {esc(', '.join(sorted(v['files'])[:3]))} |")
+          L.append('')
+          L.append('## 6. 游戏资源与源码文件检查')
+          L.append(f'- VPK 文件：{len(vpk)} 个' + ('' if not vpk else '；' + '; '.join(f'{esc(n)} ({humansize(s)}, sig={sig})' for n,s,sig in vpk[:10])))
+          L.append(f"- 关键扩展名统计：{json.dumps({k:v for k,v in ext_summary.items() if v[0]},ensure_ascii=False)}")
+          L.append(f"- 包内源码/文档/符号类文件（{len(srcins)} 个）：{esc(', '.join(srcins[:30]))}")
+          L.append('')
+          L.append('## 7. 结论')
+          L.append('')
+          L.append('- 包体是否为完整游戏：否。完整 L4D2 安装包含十几 GB 的 VPK/材质/地图资源；包内 VPK/资源数量与大小见上表。')
+          L.append('- 是否为完整开源引擎：否。公开仓库仅含最小化小地图导航库源码（`src/minimap/*.h`、`src/minimap.cpp`、测试、9 个 SVG 图标、xmake 配置）和 README/许可；不含 Source 引擎核心代码、HUD 集成代码（早期提交里的 `integration/` 已在新历史中被移除）。')
+          L.append('- 与源码对得上吗：包内可执行文件若导出 `mm_*` 符号/包含项目标记则说明使用了该公开小地图库；完整客户端功能来自作者未公开的私有源码。')
+          report='\n'.join(L)
+          open('/tmp/report.md','w').write(report)
+          print('---REPORT---')
+          print(report)
+          # push to private repo
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']
+          bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          path='docs/REBORN-PACKAGE-ANALYSIS.md'
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(report.encode()).decode(),'encoding':'base64'})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':f'analysis: Reborn package {tag} contents and source correspondence','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'],flush=True)
+          PY
