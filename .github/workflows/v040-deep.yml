@@ -1,0 +1,104 @@
+name: v040-deep
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download v0.4.0 and dx9 baseline from private releases
+        env:
+          GH_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/v040 /tmp/base
+          gh release download l4d2-v0.4.0-x64-multiplayer-20261222 --repo a3080499571-cell/l4d2-refdata --pattern '*.zip' -D /tmp/v040
+          gh release download l4d2-dev-baseline-0.1.0 --repo a3080499571-cell/l4d2-port-src --pattern '*.zip' -D /tmp/base
+          ls -lh /tmp/v040 /tmp/base
+          cd /tmp/v040 && unzip -q *.zip -d src040
+          cd /tmp/base && unzip -q *.zip -d base
+          ls /tmp/v040/src040 | head
+          ls /tmp/base/base | head
+      - name: Deep analyze and compare
+        run: |
+          python3 - <<'PY'
+          import os,re,json,collections,difflib
+          def find_src(root):
+              for dp,dn,fn in os.walk(root):
+                  if os.path.basename(dp)=='src' and os.path.isdir(dp):
+                      return dp
+              return root
+          S=find_src('/tmp/v040/src040'); B=find_src('/tmp/base/base')
+          print('SRC040',S,'BASE',B)
+          out={'src040':S,'base':B}
+          xm=os.path.join(S,'xmake.lua'); out['xmake_head']=open(xm,encoding='utf-8',errors='ignore').read()[:5000] if os.path.exists(xm) else None
+          for nm,root in (('v040',S),('base',B)):
+              files={}
+              for dp,dn,fn in os.walk(root):
+                  dn[:]=[d for d in dn if d not in ('.git',)]
+                  for f in fn:
+                      p=os.path.join(dp,f); rel=os.path.relpath(p,root).replace(os.sep,'/'); files[rel]=p
+              out[nm+'_count']=len(files)
+              out[nm+'_dirs']=collections.Counter(k.split('/')[0] for k in files).most_common(30)
+              out[nm+'_markers']={k:sum(1 for r in files if k in r.lower()) for k in ('shaderapidx11','shaderapidx12','dx11','d3d11','dx12','hlsl','ps_5_0','postprocess','terror','multiplayer','vscript','fsr','dlss')}
+              out[nm+'_filemap']=files
+          f4=out['v040_filemap']; fb=out['base_filemap']
+          out['only_v040']=[k for k in f4 if k not in fb][:400]
+          out['only_base']=[k for k in fb if k not in f4][:400]
+          same=diff=0; diff_list=[]
+          for k in set(f4)&set(fb):
+              try:
+                  a=open(f4[k],'rb').read(); b=open(fb[k],'rb').read()
+              except: continue
+              if a==b: same+=1
+              else:
+                  diff+=1
+                  if len(diff_list)<120 and k.endswith(('.cpp','.h','.lua','.hlsl','.hlsli')): diff_list.append(k)
+          out['common']=len(set(f4)&set(fb)); out['same']=same; out['diff']=diff; out['diff_sample']=diff_list
+          # grep source for key terms
+          terms=['shaderapidx11','shaderapidx12','ID3D11Device','D3D11','D3D12','DX12','CreateDXGIFactory','FidelityFX','FSR','DLSS','XeSS','postprocess','ViewPostProcess','CMatRenderContext','Multiplayer','SteamNetworking','ISteamNetworking','CGameClient','CTerrorPlayer']
+          counts={}
+          for nm,root in (('v040',S),('base',B)):
+              c={}
+              for t in terms:
+                  n=0; ex=[]
+                  for dp,dn,fn in os.walk(root):
+                      dn[:]=[d for d in dn if d not in ('.git',)]
+                      for f in fn:
+                          if not f.lower().endswith(('.cpp','.h','.hpp','.inc','.lua','.hlsl','.hlsli','.vpc','.txt')): continue
+                          p=os.path.join(dp,f)
+                          try:
+                              if os.path.getsize(p)>2000000: continue
+                              d=open(p,'rb').read()
+                          except: continue
+                          if t.encode() in d:
+                              n+=d.count(t.encode())
+                              if len(ex)<3: ex.append(os.path.relpath(p,root))
+                  c[t]={'count':n,'files':ex}
+              counts[nm]=c
+          out['term_counts']=counts
+          out.pop('v040_filemap'); out.pop('base_filemap')
+          json.dump(out,open('/tmp/v040/deep.json','w'),ensure_ascii=False,indent=1)
+          print(json.dumps(out,ensure_ascii=False,indent=1)[:15000])
+          PY
+          cp /tmp/v040/deep.json /tmp/deep.json
+      - name: Commit deep report
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request
+          tok=os.environ.get('GH_PRIV_TOKEN',''); priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          if not tok: raise SystemExit(0)
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'deep'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          data=open('/tmp/deep.json','rb').read()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']; bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':'reference/L4D2-V040-DEEP.json','mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: deep analyze l4d2 v0.4.0 source vs dx9 baseline','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
