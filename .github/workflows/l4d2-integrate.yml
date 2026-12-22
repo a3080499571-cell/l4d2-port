@@ -4,7 +4,7 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - name: Cache nillerusr
         uses: actions/cache@v4
@@ -47,6 +47,10 @@ jobs:
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
+          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h; do
+            if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
+          done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
           cp /tmp/l4d2/public/scenefilecache/sceneimagefile.h /tmp/nsrc/public/scenefilecache/SceneImageFile.h
           python3 - <<'PY'
@@ -88,6 +92,9 @@ jobs:
           if 'FIELD_INTEGER_64' not in s:
               s=s.replace('#define DATAMAP_H','#define DATAMAP_H\n#ifndef FIELD_INTEGER_64\n#define FIELD_INTEGER_64 FIELD_INTEGER64\n#endif',1)
               print('patched datamap FIELD_INTEGER_64')
+          if 'DECLARE_FRIEND_DATADESC_ACCESS' not in s:
+              s=s.replace('#define DECLARE_SIMPLE_DATADESC()', '#define DECLARE_FRIEND_DATADESC_ACCESS()\t\\\n\ttemplate <typename T> friend void DataMapAccess(T *, datamap_t **p); \\\n\ttemplate <typename T> friend datamap_t *DataMapInit(T *);\n\n#define DECLARE_SIMPLE_DATADESC()',1)
+              print('patched datamap friend access macro')
           wr(p,s)
           p='/tmp/nsrc/game/shared/sharedvar.h'; s=rd(p)
           s2=re.sub(r'engine->GetSinglePlayerSharedMemorySpace\([^;]*?\)', 'nullptr', s)
@@ -127,6 +134,25 @@ jobs:
           if 'class IClientAlphaProperty;' not in s:
               s=s.replace('class CClientAlphaProperty;','class CClientAlphaProperty;\nclass IClientAlphaProperty;',1)
               wr(p,s); print('fwd decl in c_baseentity.h')
+          p=NS+'/public/iclientrenderable.h'; s=rd(p)
+          s2=re.sub(r'virtual int\s+GetRenderFlags\( void \) = 0;', 'virtual int GetRenderFlags( void ) { return 0; }', s, count=1)
+          s2=re.sub(r'virtual int\s+DrawModel\( int flags, const RenderableInstance_t &instance \) = 0;',
+                    'virtual int DrawModel( int flags, const RenderableInstance_t &instance ) { return 0; }\n\tvirtual int DrawModel( int flags ) { RenderableInstance_t inst; return DrawModel( flags, inst ); }', s2, count=1)
+          s2=re.sub(r'virtual\s+IMaterial\s*\*GetShadowDrawMaterial\(\) = 0;', 'virtual IMaterial *GetShadowDrawMaterial() { return NULL; }', s2, count=1)
+          s2=re.sub(r'virtual bool\s+ShouldDrawForSplitScreenUser\( int nSlot \) = 0;', 'virtual bool ShouldDrawForSplitScreenUser( int nSlot ) { return true; }', s2, count=1)
+          s2=re.sub(r'virtual uint8\s+OverrideAlphaModulation\( uint8 nAlpha \) = 0;', 'virtual uint8 OverrideAlphaModulation( uint8 nAlpha ) { return nAlpha; }', s2, count=1)
+          s2=re.sub(r'virtual uint8\s+OverrideShadowAlphaModulation\( uint8 nAlpha \) = 0;', 'virtual uint8 OverrideShadowAlphaModulation( uint8 nAlpha ) { return nAlpha; }', s2, count=1)
+          if 'virtual bool IsTransparent( void )' not in s2:
+              mm=re.search(r'virtual uint8 OverrideShadowAlphaModulation\( uint8 nAlpha \) \{ return nAlpha; \}', s2)
+              if mm:
+                  end=s2.find('\n};', mm.end())
+                  if end>0:
+                      compat_methods='\n\tvirtual bool IsTransparent( void ) { return false; }\n\tvirtual bool UsesPowerOfTwoFrameBufferTexture() { return false; }\n\tvirtual bool UsesFullFrameBufferTexture() { return false; }\n\tvirtual void ComputeFxBlend() {}\n\tvirtual int GetFxBlend() { return 255; }\n\tvirtual bool IsTwoPass( void ) { return false; }\n\tvirtual bool IgnoresZBuffer( void ) const { return false; }\n'
+                      s2=s2[:end]+compat_methods+s2[end:]
+          if s2!=s:
+              wr(p,s2); print('patched IClientRenderable defaults')
+          else:
+              print('MISS IClientRenderable defaults')
           def ensure(path, marker, snippet):
               try: s=rd(path)
               except Exception as e: print('open err',path,e); return
@@ -140,8 +166,6 @@ jobs:
                  'struct WorldListLeafData_t { unsigned short leafIndex; int16 waterData; unsigned short firstTranslucentSurface; unsigned short translucentSurfaceCount; };')
           ensure(NS+'/public/icliententitylist.h','EntityCacheInfo_t',
                  'class IClientNetworkable; struct EntityCacheInfo_t { IClientNetworkable *m_pNetworkable; unsigned short m_BaseEntitiesIndex; unsigned short m_bDormant; };')
-          ensure(NS+'/game/shared/ragdoll_shared.h','ragdollanimatedfriction_t',
-                 'struct ragdollanimatedfriction_t { float minFriction; float maxFriction; float timeIn; float timeOut; float timeHold; };')
           try:
               p2=NS+'/game/client/clientleafsystem.h'; t=rd(p2)
               t2=re.sub(r'enum\s+RenderGroup_t\s*\{[^}]*\};', '', t, count=1)
@@ -225,8 +249,9 @@ jobs:
               wr(p,s); print('patched FCVAR_SS/RELEASE')
           p=NS+'/public/tier1/convar.h'; s=rd(p)
           if 'class SplitScreenConVarRef' not in s:
-              i=s.find('class ConVarRef')
-              j=s.find('\n};', i)
+              mm=re.search(r'\nclass ConVarRef\s*\n\{', s)
+              i=mm.start()+1 if mm else -1
+              j=s.find('\n};', mm.end()) if mm else -1
               if i>=0 and j>0:
                   stub="""
           
@@ -349,6 +374,66 @@ jobs:
                   s=s.replace(old, old+'\n\tg_ServerGlobalVariables.pEdicts = sv.edicts;',1)
                   wr(p,s); print('patched sv_main pEdicts')
               else: print('MISS sv_main edicts allocation line')
+          p=NS+'/public/vcollide_parse.h'; s=rd(p)
+          if 'struct ragdollanimatedfriction_t' not in s:
+              if '#endif // VCOLLIDE_PARSE_H' in s:
+                  s=s.replace('#endif // VCOLLIDE_PARSE_H', 'struct ragdollanimatedfriction_t\n{\n\tfloat minFriction;\n\tfloat maxFriction;\n\tfloat timeIn;\n\tfloat timeOut;\n\tfloat timeHold;\n};\n\n#endif // VCOLLIDE_PARSE_H',1)
+              else:
+                  s += '\n#ifndef L4D2_SHIM_RAGDOLL_ANIMFRICTION\n#define L4D2_SHIM_RAGDOLL_ANIMFRICTION\nstruct ragdollanimatedfriction_t { float minFriction; float maxFriction; float timeIn; float timeOut; float timeHold; };\n#endif\n'
+              wr(p,s); print('patched vcollide_parse ragdollanimatedfriction_t')
+          p=NS+'/game/client/glow_outline_effect.cpp'; s=rd(p)
+          if 'GlowOutlineStencilState_t' not in s and 'ShaderStencilState_t' in s:
+              s=s.replace('ShaderStencilState_t','GlowOutlineStencilState_t')
+              wr(p,s); print('renamed local stencil struct in glow_outline_effect.cpp')
+          stencil_struct='''#ifndef L4D2_SHADERSTENCILSTATE_T
+          #define L4D2_SHADERSTENCILSTATE_T
+          struct ShaderStencilState_t
+          {
+          	bool m_bEnable;
+          	int m_FailOp;
+          	int m_ZFailOp;
+          	int m_PassOp;
+          	int m_CompareFunc;
+          	int m_nReferenceValue;
+          	uint32 m_nTestMask;
+          	uint32 m_nWriteMask;
+          	ShaderStencilState_t()
+          	{
+          		m_bEnable = false;
+          		m_PassOp = m_FailOp = m_ZFailOp = 0;
+          		m_CompareFunc = 7;
+          		m_nReferenceValue = 0;
+          		m_nTestMask = m_nWriteMask = 0xFFFFFFFF;
+          	}
+          };
+          #endif
+          '''
+          for hp,anc in ((NS+'/public/shaderapi/ishaderapi.h','#include "materialsystem/deformations.h"'),(NS+'/public/materialsystem/imaterialsystem.h','#include "tier1/memhelpers.h"')):
+              s=rd(hp)
+              if 'L4D2_SHADERSTENCILSTATE_T' not in s:
+                  if anc in s:
+                      s=s.replace(anc, anc+'\n\n'+stencil_struct,1)
+                      wr(hp,s); print('added ShaderStencilState_t to',hp)
+                  else: print('MISS stencil anchor',hp)
+          p=NS+'/public/materialsystem/imaterialsystem.h'; s=rd(p)
+          if 'SetStencilState( const ShaderStencilState_t' not in s:
+              a='\tvirtual void SetStencilWriteMask(uint32 msk) = 0;'
+              meth='''
+          	void SetStencilState( const ShaderStencilState_t &state )
+          	{
+          		SetStencilEnable( state.m_bEnable );
+          		SetStencilFailOperation( (StencilOperation_t)( state.m_FailOp + 1 ) );
+          		SetStencilZFailOperation( (StencilOperation_t)( state.m_ZFailOp + 1 ) );
+          		SetStencilPassOperation( (StencilOperation_t)( state.m_PassOp + 1 ) );
+          		SetStencilCompareFunction( (StencilComparisonFunction_t)( state.m_CompareFunc + 1 ) );
+          		SetStencilReferenceValue( state.m_nReferenceValue );
+          		SetStencilTestMask( state.m_nTestMask );
+          		SetStencilWriteMask( state.m_nWriteMask );
+          	}
+          '''
+              if a in s:
+                  s=s.replace(a,a+meth,1); wr(p,s); print('added IMatRenderContext::SetStencilState')
+              else: print('MISS SetStencilState anchor')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
