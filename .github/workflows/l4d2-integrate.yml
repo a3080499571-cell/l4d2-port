@@ -79,18 +79,29 @@ jobs:
         run: |
           python3 - <<'PY'
           import re
-          p='/tmp/nsrc/public/datamap.h'; s=open(p, encoding='utf-8', errors='ignore').read()
+          def rd(p): return open(p, encoding='utf-8', errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          p='/tmp/nsrc/public/datamap.h'; s=rd(p)
           if 'PC_COPYTYPE_COUNT' not in s:
               s=s.replace('#define DATAMAP_H','#define DATAMAP_H\n\nenum { PC_NON_NETWORKED_ONLY = 0, PC_NETWORKED_ONLY, PC_COPYTYPE_COUNT, PC_EVERYTHING = PC_COPYTYPE_COUNT };',1)
-              open(p,'w',encoding='utf-8').write(s); print('patched datamap.h')
-          p='/tmp/nsrc/game/shared/sharedvar.h'; s=open(p, encoding='utf-8', errors='ignore').read()
+              print('patched datamap.h PC enum')
+          if 'FIELD_INTEGER_64' not in s:
+              s=s.replace('#define DATAMAP_H','#define DATAMAP_H\n#ifndef FIELD_INTEGER_64\n#define FIELD_INTEGER_64 FIELD_INTEGER64\n#endif',1)
+              print('patched datamap FIELD_INTEGER_64')
+          wr(p,s)
+          p='/tmp/nsrc/game/shared/sharedvar.h'; s=rd(p)
           s2=re.sub(r'engine->GetSinglePlayerSharedMemorySpace\([^;]*?\)', 'nullptr', s)
-          if s2!=s: open(p,'w',encoding='utf-8').write(s2); print('patched sharedvar.h')
+          if s2!=s: wr(p,s2); print('patched sharedvar.h')
           for f in ['/tmp/nsrc/game/client/wscript','/tmp/nsrc/game/server/wscript']:
-              s=open(f, encoding='utf-8', errors='ignore').read()
-              if 'TEMPLATE_STATIC=static' not in s:
-                  s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC=static"]')
-                  open(f,'w',encoding='utf-8').write(s); print('patched defines',f)
+              s=rd(f)
+              s=s.replace('TEMPLATE_STATIC=static','TEMPLATE_STATIC=')
+              if 'TEMPLATE_STATIC' not in s:
+                  s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC="]')
+              wr(f,s); print('patched defines',f)
+          p='/tmp/nsrc/public/tier1/utlhash.h'; s=rd(p)
+          if '#include <stdio.h>' not in s:
+              s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#include <stdio.h>',1)
+              wr(p,s); print('patched utlhash stdio')
           PY
       - name: Apply L4D2 client type compatibility
         continue-on-error: true
@@ -98,26 +109,246 @@ jobs:
           python3 - <<'PY'
           import os, re, shutil
           NS='/tmp/nsrc'; L='/tmp/l4d2'
+          def rd(p): return open(p, encoding='utf-8', errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
           try:
               shutil.copy(L+'/public/iclientrenderable.h', NS+'/public/iclientrenderable.h')
               print('copied iclientrenderable.h')
           except Exception as e: print('copy err',e)
+          p=NS+'/public/iclientrenderable.h'; s=rd(p)
+          if 'class IClientAlphaProperty;' not in s:
+              s=s.replace('class IMaterial;','class IMaterial;\nclass IClientAlphaProperty;',1)
+              wr(p,s); print('fwd decl in iclientrenderable.h')
+          p=NS+'/public/iclientunknown.h'; s=rd(p)
+          if 'class IClientAlphaProperty;' not in s:
+              s=s.replace('class IClientThinkable;','class IClientThinkable;\nclass IClientAlphaProperty;\nclass IClientModelRenderable;',1)
+              wr(p,s); print('fwd decl in iclientunknown.h')
+          p=NS+'/game/client/c_baseentity.h'; s=rd(p)
+          if 'class IClientAlphaProperty;' not in s:
+              s=s.replace('class CClientAlphaProperty;','class CClientAlphaProperty;\nclass IClientAlphaProperty;',1)
+              wr(p,s); print('fwd decl in c_baseentity.h')
           def ensure(path, marker, snippet):
-              try: s=open(path, encoding='utf-8', errors='ignore').read()
+              try: s=rd(path)
               except Exception as e: print('open err',path,e); return
-              if marker in s: print('already',path,marker); return
-              open(path,'w',encoding='utf-8').write(s+'\n'+snippet+'\n'); print('patched',path,marker)
+              guard='L4D2_SHIM_'+re.sub(r'[^A-Za-z0-9_]','_',marker)
+              if guard in s: print('already',path,marker); return
+              s += '\n#ifndef %s\n#define %s\n%s\n#endif\n' % (guard, guard, snippet)
+              wr(path,s); print('patched',path,marker)
           ensure(NS+'/public/engine/IClientLeafSystem.h','RenderableModelType_t',
                  'enum RenderableTranslucencyType_t { RENDERABLE_IS_OPAQUE = 0, RENDERABLE_IS_TRANSLUCENT, RENDERABLE_IS_TWO_PASS };\nenum RenderableModelType_t { RENDERABLE_MODEL_UNKNOWN_TYPE = -1, RENDERABLE_MODEL_ENTITY = 0, RENDERABLE_MODEL_STUDIOMDL, RENDERABLE_MODEL_STATIC_PROP, RENDERABLE_MODEL_BRUSH };')
           ensure(NS+'/public/ivrenderview.h','WorldListLeafData_t',
                  'struct WorldListLeafData_t { unsigned short leafIndex; int16 waterData; unsigned short firstTranslucentSurface; unsigned short translucentSurfaceCount; };')
           ensure(NS+'/public/icliententitylist.h','EntityCacheInfo_t',
                  'class IClientNetworkable; struct EntityCacheInfo_t { IClientNetworkable *m_pNetworkable; unsigned short m_BaseEntitiesIndex; unsigned short m_bDormant; };')
+          ensure(NS+'/game/shared/ragdoll_shared.h','ragdollanimatedfriction_t',
+                 'struct ragdollanimatedfriction_t { float minFriction; float maxFriction; float timeIn; float timeOut; float timeHold; };')
           try:
-              p2=NS+'/game/client/clientleafsystem.h'; t=open(p2,encoding='utf-8',errors='ignore').read()
+              p2=NS+'/game/client/clientleafsystem.h'; t=rd(p2)
               t2=re.sub(r'enum\s+RenderGroup_t\s*\{[^}]*\};', '', t, count=1)
-              if t2!=t: open(p2,'w',encoding='utf-8').write(t2); print('removed duplicate RenderGroup_t')
+              if t2!=t: wr(p2,t2); print('removed duplicate RenderGroup_t')
           except Exception as e: print('regerr',e)
+          p=NS+'/game/client/cdll_client_int.h'; s=rd(p)
+          if '#include "iclientrenderable.h"' not in s:
+              s=s.replace('#include "cdll_int.h"','#include "cdll_int.h"\n#include "iclientrenderable.h"',1)
+              wr(p,s); print('include iclientrenderable.h in cdll_client_int.h')
+          p=NS+'/game/client/input.h'; s=rd(p)
+          if 'typedef unsigned long CRC32_t;' in s:
+              s=s.replace('typedef unsigned long CRC32_t;','typedef unsigned int CRC32_t;')
+              wr(p,s); print('fixed CRC32_t in input.h')
+          p=NS+'/game/client/rendertexture.cpp'; s=rd(p)
+          if 'icommandline.h' not in s:
+              wr(p,'#include "tier0/icommandline.h"\n'+s); print('added icommandline include')
+          PY
+      - name: Apply 2012/2013 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re
+          NS='/tmp/nsrc'
+          def rd(p): return open(p, encoding='utf-8', errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          p=NS+'/public/networkvar.h'; s=rd(p)
+          if 'explicit CNetworkVarBase( Type val )' not in s:
+              s2=re.sub(r'(inline CNetworkVarBase\(\)\s*\{\s*NetworkVarConstruct\( m_Value \);\s*\})',
+                        r'\1\n\n\texplicit CNetworkVarBase( Type val )\n\t{\n\t\tm_Value = val;\n\t}', s, count=1)
+              if s2!=s: wr(p,s2); print('patched CNetworkVarBase ctor')
+              else: print('MISS CNetworkVarBase ctor')
+          p=NS+'/public/const.h'; s=rd(p)
+          if 'CPlayerBitVec' not in s:
+              s2=re.sub(r'(#define ABSOLUTE_PLAYER_LIMIT_DW[^\n]*\n)', r'\1\n#ifndef CPlayerBitVec\n#define CPlayerBitVec CDWordBitVec\n#endif\n', s, count=1)
+              if s2!=s: wr(p,s2); print('patched CPlayerBitVec')
+              else: print('MISS CPlayerBitVec')
+          p=NS+'/public/engine/ICollideable.h'; s=rd(p)
+          s2=re.sub(r'virtual const Vector&\s+OBBMinsPreScaled\(\) const\s*=\s*0;', 'virtual const Vector&\tOBBMinsPreScaled() const { return OBBMins(); }', s)
+          s2=re.sub(r'virtual const Vector&\s+OBBMaxsPreScaled\(\) const\s*=\s*0;', 'virtual const Vector&\tOBBMaxsPreScaled() const { return OBBMaxs(); }', s2)
+          if s2!=s: wr(p,s2); print('patched ICollideable defaults')
+          else: print('MISS ICollideable defaults')
+          p=NS+'/public/tools/bonelist.h'; s=rd(p)
+          if 'GetWriteSize' not in s:
+              s2=s.replace('\tstatic CBoneList *Alloc();',
+                '\tstatic CBoneList *Alloc();\n\n\tunsigned int GetWriteSize() const\n\t{\n\t\treturn 2 + m_nBones * ( sizeof( Vector ) + sizeof( Quaternion ) );\n\t}')
+              if s2!=s: wr(p,s2); print('patched CBoneList GetWriteSize')
+              else: print('MISS CBoneList GetWriteSize')
+          p=NS+'/public/toolframework/itoolframework.h'; s=rd(p)
+          if 'BaseAnimatingOverlayRecordingState_t' not in s:
+              struct="""struct BaseAnimatingOverlayRecordingState_t
+{
+	BaseAnimatingOverlayRecordingState_t() : m_nLayers(0) {}
+	enum { MAX_OVERLAYS = 15 };
+	uint8 m_nLayers;
+	struct LayerData
+	{
+		float m_flWeight;
+		int m_nSequence;
+		float m_flPrevCycle;
+		float m_flCycle;
+		int m_nOrder;
+		float m_flPlaybackRate;
+		float m_flLayerAnimtime;
+		float m_flLayerFadeOuttime;
+	} m_layers[MAX_OVERLAYS];
+	uint GetWriteSize() const
+	{
+		uint iNumActiveLayers = 0;
+		for ( int i = 0; i < m_nLayers; ++i )
+		{
+			if ( m_layers[ i ].m_flWeight > 0.0f ) iNumActiveLayers = i + 1;
+		}
+		return sizeof( m_nLayers ) + iNumActiveLayers * sizeof( LayerData );
+	}
+};"""
+              s += '\n#ifndef L4D2_SHIM_OVERLAYRECORDINGSTATE\n#define L4D2_SHIM_OVERLAYRECORDINGSTATE\n'+struct+'\n#endif\n'
+              wr(p,s); print('patched overlay recording state')
+          p=NS+'/public/tier1/iconvar.h'; s=rd(p)
+          if 'FCVAR_SS' not in s:
+              s += '\n#ifndef FCVAR_SS\n#define FCVAR_SS 0\n#endif\n#ifndef FCVAR_SS_ADDED\n#define FCVAR_SS_ADDED 0\n#endif\n#ifndef FCVAR_RELEASE\n#define FCVAR_RELEASE (1<<19)\n#endif\n'
+              wr(p,s); print('patched FCVAR_SS/RELEASE')
+          p=NS+'/public/tier1/convar.h'; s=rd(p)
+          if 'class SplitScreenConVarRef' not in s:
+              i=s.find('class ConVarRef')
+              j=s.find('\n};', i)
+              if i>=0 and j>0:
+                  stub="""
+
+// L4D2 splitscreen compatibility stub (single screen on Android)
+class SplitScreenConVarRef
+{
+public:
+	SplitScreenConVarRef( const char *pName ) : m_Ref( pName ) {}
+	SplitScreenConVarRef( const char *pName, bool bIgnoreMissing ) : m_Ref( pName, bIgnoreMissing ) {}
+	SplitScreenConVarRef( IConVar *pConVar ) : m_Ref( pConVar ) {}
+	void Init( const char *pName, bool bIgnoreMissing ) { m_Ref.Init( pName, bIgnoreMissing ); }
+	bool IsValid() const { return m_Ref.IsValid(); }
+	bool IsFlagSet( int nFlags ) const { return m_Ref.IsFlagSet( nFlags ); }
+	float GetFloat( int ) const { return m_Ref.GetFloat(); }
+	int GetInt( int ) const { return m_Ref.GetInt(); }
+	bool GetBool( int ) const { return m_Ref.GetBool(); }
+	const char *GetString( int ) const { return m_Ref.GetString(); }
+	void SetValue( int, const char *pValue ) { m_Ref.SetValue( pValue ); }
+	void SetValue( int, float flValue ) { m_Ref.SetValue( flValue ); }
+	void SetValue( int, int nValue ) { m_Ref.SetValue( nValue ); }
+	void SetValue( int, bool bValue ) { m_Ref.SetValue( bValue ); }
+	const char *GetName( int ) const { return m_Ref.GetName(); }
+	const char *GetDefault() const { return m_Ref.GetDefault(); }
+	const char *GetBaseName() const { return m_Ref.GetName(); }
+private:
+	ConVarRef m_Ref;
+};"""
+                  wr(p, s[:j+3]+stub+s[j+3:]); print('patched SplitScreenConVarRef stub')
+              else: print('MISS SplitScreenConVarRef insertion point')
+          p=NS+'/public/cdll_int.h'; s=rd(p)
+          if 'GetActiveSplitScreenPlayerSlot' not in s:
+              s2=re.sub(r'(abstract_class IVEngineClient : public IVEngineClient013\s*\{\s*public:\s*)',
+                        r'\1\n\tint GetActiveSplitScreenPlayerSlot() const { return 0; }\n', s, count=1)
+              if s2!=s: wr(p,s2); print('patched IVEngineClient split-screen slot')
+              else: print('MISS IVEngineClient insertion')
+          p=NS+'/public/engine/IEngineTrace.h'; s=rd(p)
+          if 'GetPointContents_WorldOnly' not in s:
+              if '#include "bspflags.h"' not in s:
+                  s=s.replace('#include "basehandle.h"','#include "basehandle.h"\n#include "bspflags.h"',1)
+              s2=re.sub(r'virtual int\s+GetPointContents\(\s*const Vector &vecAbsPosition,\s*IHandleEntity\*\* ppEntity = NULL \)\s*=\s*0;',
+                        'virtual int\t\tGetPointContents( const Vector &vecAbsPosition, int contentsMask = MASK_ALL, IHandleEntity** ppEntity = NULL ) = 0;\n\tvirtual int\t\tGetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask = MASK_ALL ) = 0;', s, count=1)
+              if s2!=s: wr(p,s2); print('patched IEngineTrace GetPointContents')
+              else: print('MISS IEngineTrace declaration')
+          p=NS+'/engine/enginetrace.cpp'; s=rd(p)
+          s2=re.sub(r'virtual int\s+GetPointContents\(\s*const Vector &vecAbsPosition,\s*IHandleEntity\*\* ppEntity \);',
+                    'virtual int\t\tGetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity );\n\tvirtual int\t\tGetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask );', s, count=1)
+          if s2!=s: wr(p,s2); print('patched CEngineTrace class decl')
+          else: print('MISS CEngineTrace class decl')
+          s=rd(p)
+          m=re.search(r'int\s+CEngineTrace::GetPointContents\s*\(\s*const Vector &vecAbsPosition,\s*IHandleEntity\*\*\s*ppEntity\s*\)', s)
+          if m:
+              j=s.find('{', m.end()); depth=0; k=j
+              while k < len(s):
+                  if s[k]=='{': depth+=1
+                  elif s[k]=='}':
+                      depth-=1
+                      if depth==0: break
+                  k+=1
+              newfn="""int	CEngineTrace::GetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask )
+{
+	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
+	if ( nContents & MASK_CURRENT )
+	{
+		nContents = CONTENTS_WATER;
+	}
+	return nContents;
+}
+
+int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity )
+{
+	VPROF( "CEngineTrace_GetPointContents" );
+	m_traceStatCounters[TRACE_STAT_COUNTER_POINTCONTENTS]++;
+
+	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
+	if ( nContents & MASK_CURRENT )
+	{
+		nContents = CONTENTS_WATER;
+	}
+
+	if ( nContents != CONTENTS_SOLID )
+	{
+		CPointContentsEnum contentsEnum(this, vecAbsPosition);
+		SpatialPartition()->EnumerateElementsAtPoint( SpatialPartitionMask(),
+			vecAbsPosition, false, &contentsEnum );
+
+		int nEntityContents = contentsEnum.m_Contents & contentsMask;
+		if ( nEntityContents & MASK_CURRENT )
+			nContents = CONTENTS_WATER;
+		if ( nEntityContents != CONTENTS_EMPTY )
+		{
+			if (ppEntity)
+			{
+				*ppEntity = contentsEnum.m_pCollide->GetEntityHandle();
+			}
+			return nEntityContents;
+		}
+	}
+
+	if (ppEntity)
+	{
+		*ppEntity = GetWorldCollideable()->GetEntityHandle();
+	}
+	return nContents;
+}"""
+              s=s[:m.start()]+newfn+s[k+1:]
+              wr(p,s); print('patched CEngineTrace::GetPointContents implementation')
+          else: print('MISS CEngineTrace::GetPointContents definition')
+          p=NS+'/engine/enginetool.cpp'; s=rd(p)
+          if 'GetPointContents( vecPosition, NULL )' in s:
+              wr(p, s.replace('GetPointContents( vecPosition, NULL )','GetPointContents( vecPosition, MASK_ALL, NULL )')); print('patched enginetool call')
+          p=NS+'/public/edict.h'; s=rd(p)
+          if 'pEdicts' not in s:
+              s=re.sub(r'(\bserverCount;)(\s*\n\};)', r'\1\n\tedict_t\t\t\t*pEdicts;\2', s, count=1)
+              s=re.sub(r'(\bserverCount = 0;)(\s*\n\})', r'\1\n\tpEdicts = NULL;\2', s, count=1)
+              wr(p,s); print('patched CGlobalVars pEdicts')
+          p=NS+'/engine/sv_main.cpp'; s=rd(p)
+          if 'g_ServerGlobalVariables.pEdicts' not in s:
+              old='sv.edicts = (edict_t *)Hunk_AllocName( sv.max_edicts*sizeof(edict_t), "edicts" );'
+              if old in s:
+                  s=s.replace(old, old+'\n\tg_ServerGlobalVariables.pEdicts = sv.edicts;',1)
+                  wr(p,s); print('patched sv_main pEdicts')
+              else: print('MISS sv_main edicts allocation line')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
