@@ -1,0 +1,79 @@
+name: qqfile-probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.0 >/tmp/npm.log 2>&1 || (tail -30 /tmp/npm.log; exit 1)
+          npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -50 /tmp/pw-install.log; exit 1)
+      - name: Probe QQ flash links
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          cat > /tmp/probe.mjs <<'EOF'
+          import { chromium } from 'playwright';
+          import fs from 'fs';
+          const links=[
+            {id:'update',url:'https://qfile.qq.com/q/9tBUWdd3lC'},
+            {id:'release',url:'https://qfile.qq.com/q/8o6zxCmVsQ'}
+          ];
+          const out=[];
+          for (const l of links) {
+            const browser=await chromium.launch({args:['--no-sandbox']});
+            const ctx=await browser.newContext({acceptDownloads:true,userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'});
+            const page=await ctx.newPage();
+            const reqs=[];
+            page.on('request', r=>{ const u=r.url(); if(/qfile|multimedia|download|fileid|rkey|flashtrans/i.test(u)) reqs.push({m:r.method(),u:u.slice(0,400),t:r.resourceType()}); });
+            let dl=null;
+            page.on('download', async d=>{ dl={url:d.url().slice(0,1000),filename:d.suggestedFilename()}; try{await d.cancel();}catch(e){} });
+            let err=null;
+            try{
+              await page.goto(l.url,{waitUntil:'domcontentloaded',timeout:60000});
+              await page.waitForTimeout(6000);
+              const title=await page.title();
+              const text=(await page.evaluate(()=>document.body.innerText||'')).slice(0,1500);
+              let clicked=false;
+              for(const sel of ['.download-btn','.download-bar-btn','button:has-text("下载全部")','text=下载全部','text=下载']){
+                const el=page.locator(sel).first();
+                if(await el.count()>0 && await el.isVisible().catch(()=>false)){
+                  await el.click({timeout:8000}).catch(e=>{err=(err||'')+' click:'+sel+':'+e.message.slice(0,120);});
+                  clicked=true; break;
+                }
+              }
+              await page.waitForTimeout(10000);
+              out.push({id:l.id,url:l.url,title,text,clicked,download:dl,err,finalUrl:page.url(),reqs:reqs.slice(-80)});
+            }catch(e){ out.push({id:l.id,url:l.url,error:String(e).slice(0,500),reqs:reqs.slice(-80)}); }
+            await browser.close();
+          }
+          fs.writeFileSync('/tmp/qq_report.json',JSON.stringify(out,null,1));
+          console.log(JSON.stringify(out,null,1).slice(0,6000));
+          EOF
+          node /tmp/probe.mjs
+          python3 - <<'PY'
+          import os,json,base64,urllib.request,urllib.error,time
+          tok=os.environ.get('GH_PRIV_TOKEN','')
+          if not tok:
+              print('no GH_PRIV_TOKEN'); raise SystemExit(0)
+          priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'qqprobe'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          data=open('/tmp/qq_report.json','rb').read()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']
+          bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          path='reference/QQFILE-PROBE.json'
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: QQ flash link probe for left4slop2 update/release','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
