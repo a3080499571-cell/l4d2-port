@@ -19,7 +19,7 @@ jobs:
         env:
           GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
         run: |
-          cat > /tmp/probe.mjs <<'EOF'
+          cat > probe.mjs <<'EOF'
           import { chromium } from 'playwright';
           import fs from 'fs';
           const links=[
@@ -57,7 +57,7 @@ jobs:
           fs.writeFileSync('/tmp/qq_report.json',JSON.stringify(out,null,1));
           console.log(JSON.stringify(out,null,1).slice(0,6000));
           EOF
-          node /tmp/probe.mjs
+          node probe.mjs
           python3 - <<'PY'
           import os,json,base64,urllib.request,urllib.error,time
           tok=os.environ.get('GH_PRIV_TOKEN','')
