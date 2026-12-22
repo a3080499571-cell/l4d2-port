@@ -1,0 +1,75 @@
+name: quark-probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.0 >/tmp/npm.log 2>&1 || (tail -30 /tmp/npm.log; exit 1)
+          npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -50 /tmp/pw-install.log; exit 1)
+      - name: Probe Quark share pages
+        run: |
+          cat > quark.mjs <<'EOF'
+          import { chromium } from 'playwright';
+          import fs from 'fs';
+          const links=[
+            {id:'game',url:'https://pan.quark.cn/s/a2072aa57b9b'},
+            {id:'source',url:'https://pan.quark.cn/s/e99687c66e19'}
+          ];
+          const out=[];
+          for(const l of links){
+            const browser=await chromium.launch({args:['--no-sandbox']});
+            const ctx=await browser.newContext({userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'});
+            const page=await ctx.newPage();
+            const apis=[];
+            page.on('response', async r=>{
+              const u=r.url();
+              if(/quark\.cn|drive|share|api|file/i.test(u) && !/\.(js|css|png|jpg|svg|woff2?)(\?|$)/i.test(u)){
+                let body='';
+                try{ if((r.headers()['content-type']||'').includes('json')) { const t=await r.text(); body=t.slice(0,3000); } }catch(e){}
+                apis.push({status:r.status(),url:u.slice(0,500),body});
+              }
+            });
+            let info={id:l.id,url:l.url};
+            try{
+              await page.goto(l.url,{waitUntil:'domcontentloaded',timeout:60000});
+              await page.waitForTimeout(10000);
+              info.title=await page.title();
+              info.text=(await page.evaluate(()=>document.body.innerText||'')).slice(0,4000);
+              info.finalUrl=page.url();
+              info.apis=apis.slice(-80);
+            }catch(e){ info.error=String(e).slice(0,500); info.apis=apis.slice(-80); }
+            await browser.close();
+            out.push(info);
+          }
+          fs.writeFileSync('/tmp/quark_report.json',JSON.stringify(out,null,1));
+          console.log(JSON.stringify(out,null,1).slice(0,12000));
+          EOF
+          node quark.mjs
+      - name: Commit report
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request
+          tok=os.environ.get('GH_PRIV_TOKEN',''); priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          if not tok: raise SystemExit(0)
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'quark'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          data=open('/tmp/quark_report.json','rb').read()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']; bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':'reference/QUARK-PROBE.json','mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: probe Quark share links (iOS game + multiplayer/L4N source)','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
