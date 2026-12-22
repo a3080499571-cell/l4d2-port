@@ -23,8 +23,8 @@ jobs:
           import { chromium } from 'playwright';
           import fs from 'fs';
           const links=[
-            {id:'update',url:'https://qfile.qq.com/q/9tBUWdd3lC'},
-            {id:'release',url:'https://qfile.qq.com/q/8o6zxCmVsQ'}
+            {id:'map_zip',url:'https://qfile.qq.com/q/gsEPknILsc'},
+            {id:'maps_zip',url:'https://qfile.qq.com/q/wIkQyR8ehq'}
           ];
           const out=[];
           for (const l of links) {
@@ -71,9 +71,9 @@ jobs:
           head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']
           bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
           bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
-          path='reference/QQFILE-PROBE.json'
+          path='reference/QQFILE-PROBE-MAPS.json'
           tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
-          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: QQ flash link probe for left4slop2 update/release','tree':tr['sha'],'parents':[head]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: QQ flash link probe for map/maps zip','tree':tr['sha'],'parents':[head]})
           api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
           print('committed',cm['sha'])
           PY
