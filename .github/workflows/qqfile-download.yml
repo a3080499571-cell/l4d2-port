@@ -89,7 +89,6 @@ jobs:
           print(json.dumps(files,ensure_ascii=False,indent=1)[:12000])
           PY
       - name: Create private release and upload
-        if: ${{ hashFiles('/tmp/qqdl/update.zip', '/tmp/qqdl/release.zip') != '' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
         run: |
