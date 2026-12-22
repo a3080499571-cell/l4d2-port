@@ -192,31 +192,31 @@ jobs:
           p=NS+'/public/toolframework/itoolframework.h'; s=rd(p)
           if 'BaseAnimatingOverlayRecordingState_t' not in s:
               struct="""struct BaseAnimatingOverlayRecordingState_t
-{
-	BaseAnimatingOverlayRecordingState_t() : m_nLayers(0) {}
-	enum { MAX_OVERLAYS = 15 };
-	uint8 m_nLayers;
-	struct LayerData
-	{
-		float m_flWeight;
-		int m_nSequence;
-		float m_flPrevCycle;
-		float m_flCycle;
-		int m_nOrder;
-		float m_flPlaybackRate;
-		float m_flLayerAnimtime;
-		float m_flLayerFadeOuttime;
-	} m_layers[MAX_OVERLAYS];
-	uint GetWriteSize() const
-	{
-		uint iNumActiveLayers = 0;
-		for ( int i = 0; i < m_nLayers; ++i )
-		{
-			if ( m_layers[ i ].m_flWeight > 0.0f ) iNumActiveLayers = i + 1;
-		}
-		return sizeof( m_nLayers ) + iNumActiveLayers * sizeof( LayerData );
-	}
-};"""
+          {
+          	BaseAnimatingOverlayRecordingState_t() : m_nLayers(0) {}
+          	enum { MAX_OVERLAYS = 15 };
+          	uint8 m_nLayers;
+          	struct LayerData
+          	{
+          		float m_flWeight;
+          		int m_nSequence;
+          		float m_flPrevCycle;
+          		float m_flCycle;
+          		int m_nOrder;
+          		float m_flPlaybackRate;
+          		float m_flLayerAnimtime;
+          		float m_flLayerFadeOuttime;
+          	} m_layers[MAX_OVERLAYS];
+          	uint GetWriteSize() const
+          	{
+          		uint iNumActiveLayers = 0;
+          		for ( int i = 0; i < m_nLayers; ++i )
+          		{
+          			if ( m_layers[ i ].m_flWeight > 0.0f ) iNumActiveLayers = i + 1;
+          		}
+          		return sizeof( m_nLayers ) + iNumActiveLayers * sizeof( LayerData );
+          	}
+          };"""
               s += '\n#ifndef L4D2_SHIM_OVERLAYRECORDINGSTATE\n#define L4D2_SHIM_OVERLAYRECORDINGSTATE\n'+struct+'\n#endif\n'
               wr(p,s); print('patched overlay recording state')
           p=NS+'/public/tier1/iconvar.h'; s=rd(p)
@@ -229,31 +229,31 @@ jobs:
               j=s.find('\n};', i)
               if i>=0 and j>0:
                   stub="""
-
-// L4D2 splitscreen compatibility stub (single screen on Android)
-class SplitScreenConVarRef
-{
-public:
-	SplitScreenConVarRef( const char *pName ) : m_Ref( pName ) {}
-	SplitScreenConVarRef( const char *pName, bool bIgnoreMissing ) : m_Ref( pName, bIgnoreMissing ) {}
-	SplitScreenConVarRef( IConVar *pConVar ) : m_Ref( pConVar ) {}
-	void Init( const char *pName, bool bIgnoreMissing ) { m_Ref.Init( pName, bIgnoreMissing ); }
-	bool IsValid() const { return m_Ref.IsValid(); }
-	bool IsFlagSet( int nFlags ) const { return m_Ref.IsFlagSet( nFlags ); }
-	float GetFloat( int ) const { return m_Ref.GetFloat(); }
-	int GetInt( int ) const { return m_Ref.GetInt(); }
-	bool GetBool( int ) const { return m_Ref.GetBool(); }
-	const char *GetString( int ) const { return m_Ref.GetString(); }
-	void SetValue( int, const char *pValue ) { m_Ref.SetValue( pValue ); }
-	void SetValue( int, float flValue ) { m_Ref.SetValue( flValue ); }
-	void SetValue( int, int nValue ) { m_Ref.SetValue( nValue ); }
-	void SetValue( int, bool bValue ) { m_Ref.SetValue( bValue ); }
-	const char *GetName( int ) const { return m_Ref.GetName(); }
-	const char *GetDefault() const { return m_Ref.GetDefault(); }
-	const char *GetBaseName() const { return m_Ref.GetName(); }
-private:
-	ConVarRef m_Ref;
-};"""
+          
+          // L4D2 splitscreen compatibility stub (single screen on Android)
+          class SplitScreenConVarRef
+          {
+          public:
+          	SplitScreenConVarRef( const char *pName ) : m_Ref( pName ) {}
+          	SplitScreenConVarRef( const char *pName, bool bIgnoreMissing ) : m_Ref( pName, bIgnoreMissing ) {}
+          	SplitScreenConVarRef( IConVar *pConVar ) : m_Ref( pConVar ) {}
+          	void Init( const char *pName, bool bIgnoreMissing ) { m_Ref.Init( pName, bIgnoreMissing ); }
+          	bool IsValid() const { return m_Ref.IsValid(); }
+          	bool IsFlagSet( int nFlags ) const { return m_Ref.IsFlagSet( nFlags ); }
+          	float GetFloat( int ) const { return m_Ref.GetFloat(); }
+          	int GetInt( int ) const { return m_Ref.GetInt(); }
+          	bool GetBool( int ) const { return m_Ref.GetBool(); }
+          	const char *GetString( int ) const { return m_Ref.GetString(); }
+          	void SetValue( int, const char *pValue ) { m_Ref.SetValue( pValue ); }
+          	void SetValue( int, float flValue ) { m_Ref.SetValue( flValue ); }
+          	void SetValue( int, int nValue ) { m_Ref.SetValue( nValue ); }
+          	void SetValue( int, bool bValue ) { m_Ref.SetValue( bValue ); }
+          	const char *GetName( int ) const { return m_Ref.GetName(); }
+          	const char *GetDefault() const { return m_Ref.GetDefault(); }
+          	const char *GetBaseName() const { return m_Ref.GetName(); }
+          private:
+          	ConVarRef m_Ref;
+          };"""
                   wr(p, s[:j+3]+stub+s[j+3:]); print('patched SplitScreenConVarRef stub')
               else: print('MISS SplitScreenConVarRef insertion point')
           p=NS+'/public/cdll_int.h'; s=rd(p)
@@ -286,51 +286,51 @@ private:
                       if depth==0: break
                   k+=1
               newfn="""int	CEngineTrace::GetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask )
-{
-	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
-	if ( nContents & MASK_CURRENT )
-	{
-		nContents = CONTENTS_WATER;
-	}
-	return nContents;
-}
-
-int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity )
-{
-	VPROF( "CEngineTrace_GetPointContents" );
-	m_traceStatCounters[TRACE_STAT_COUNTER_POINTCONTENTS]++;
-
-	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
-	if ( nContents & MASK_CURRENT )
-	{
-		nContents = CONTENTS_WATER;
-	}
-
-	if ( nContents != CONTENTS_SOLID )
-	{
-		CPointContentsEnum contentsEnum(this, vecAbsPosition);
-		SpatialPartition()->EnumerateElementsAtPoint( SpatialPartitionMask(),
-			vecAbsPosition, false, &contentsEnum );
-
-		int nEntityContents = contentsEnum.m_Contents & contentsMask;
-		if ( nEntityContents & MASK_CURRENT )
-			nContents = CONTENTS_WATER;
-		if ( nEntityContents != CONTENTS_EMPTY )
-		{
-			if (ppEntity)
-			{
-				*ppEntity = contentsEnum.m_pCollide->GetEntityHandle();
-			}
-			return nEntityContents;
-		}
-	}
-
-	if (ppEntity)
-	{
-		*ppEntity = GetWorldCollideable()->GetEntityHandle();
-	}
-	return nContents;
-}"""
+          {
+          	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
+          	if ( nContents & MASK_CURRENT )
+          	{
+          		nContents = CONTENTS_WATER;
+          	}
+          	return nContents;
+          }
+          
+          int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity )
+          {
+          	VPROF( "CEngineTrace_GetPointContents" );
+          	m_traceStatCounters[TRACE_STAT_COUNTER_POINTCONTENTS]++;
+          
+          	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
+          	if ( nContents & MASK_CURRENT )
+          	{
+          		nContents = CONTENTS_WATER;
+          	}
+          
+          	if ( nContents != CONTENTS_SOLID )
+          	{
+          		CPointContentsEnum contentsEnum(this, vecAbsPosition);
+          		SpatialPartition()->EnumerateElementsAtPoint( SpatialPartitionMask(),
+          			vecAbsPosition, false, &contentsEnum );
+          
+          		int nEntityContents = contentsEnum.m_Contents & contentsMask;
+          		if ( nEntityContents & MASK_CURRENT )
+          			nContents = CONTENTS_WATER;
+          		if ( nEntityContents != CONTENTS_EMPTY )
+          		{
+          			if (ppEntity)
+          			{
+          				*ppEntity = contentsEnum.m_pCollide->GetEntityHandle();
+          			}
+          			return nEntityContents;
+          		}
+          	}
+          
+          	if (ppEntity)
+          	{
+          		*ppEntity = GetWorldCollideable()->GetEntityHandle();
+          	}
+          	return nContents;
+          }"""
               s=s[:m.start()]+newfn+s[k+1:]
               wr(p,s); print('patched CEngineTrace::GetPointContents implementation')
           else: print('MISS CEngineTrace::GetPointContents definition')
