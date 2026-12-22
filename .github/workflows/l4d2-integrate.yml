@@ -47,8 +47,8 @@ jobs:
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
-          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking
-          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h; do
+          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
           done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
@@ -434,6 +434,82 @@ jobs:
               if a in s:
                   s=s.replace(a,a+meth,1); wr(p,s); print('added IMatRenderContext::SetStencilState')
               else: print('MISS SetStencilState anchor')
+          PY
+      - name: Apply batch 3 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os,shutil
+          NS='/tmp/nsrc'; L='/tmp/l4d2'
+          def rd(p): return open(p, encoding='utf-8', errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          p=NS+'/public/networkvar.h'; s=rd(p)
+          s2=s.replace('FORCEINLINE void NetworkVarConstruct( T &x ) { x = T(0); }','FORCEINLINE void NetworkVarConstruct( T &x ) { x = T(); }')
+          if 'class CMemZeroOnNew' not in s2:
+              cls="""class CMemZeroOnNew
+          {
+          public:
+          	void *operator new( size_t nSize )
+          	{
+          		void *pMem = MemAlloc_Alloc( nSize );
+          		V_memset( pMem, 0, nSize );
+          		return pMem;
+          	}
+          	void* operator new( size_t nSize, int nBlockUse, const char *pFileName, int nLine )
+          	{
+          		void *pMem = MemAlloc_Alloc( nSize, pFileName, nLine );
+          		V_memset( pMem, 0, nSize );
+          		return pMem;
+          	}
+          	void operator delete(void *pData)
+          	{
+          		if ( pData ) MemAlloc_Free(pData);
+          	}
+          	void operator delete( void* pData, int nBlockUse, const char *pFileName, int nLine )
+          	{
+          		if ( pData ) MemAlloc_Free(pData, pFileName, nLine );
+          	}
+          };
+          """
+              if 'template< class Type, class Changer >' in s2:
+                  s2=s2.replace('template< class Type, class Changer >', '#ifndef L4D2_CMEMZEROONNEW\n#define L4D2_CMEMZEROONNEW\n'+cls+'\n#endif\n\ntemplate< class Type, class Changer >',1)
+              else:
+                  s2 += '\n#ifndef L4D2_CMEMZEROONNEW\n#define L4D2_CMEMZEROONNEW\n'+cls+'\n#endif\n'
+          if s2!=s: wr(p,s2); print('patched networkvar T()/CMemZeroOnNew')
+          # bspflags
+          p=NS+'/public/bspflags.h'; s=rd(p)
+          if 'CONTENTS_IGNORE_GHOSTS' not in s:
+              s += '\n#ifndef CONTENTS_IGNORE_GHOSTS\n#define CONTENTS_IGNORE_GHOSTS 0x200\n#endif\n#ifndef MASK_DEFAULTPLAYERSOLID\n#define MASK_DEFAULTPLAYERSOLID (CONTENTS_SOLID|CONTENTS_MOVEABLE|CONTENTS_PLAYERCLIP|CONTENTS_WINDOW|CONTENTS_MONSTER|CONTENTS_GRATE)\n#endif\n#ifndef MASK_DEFAULTPLAYERSOLID_BRUSHONLY\n#define MASK_DEFAULTPLAYERSOLID_BRUSHONLY (CONTENTS_SOLID|CONTENTS_MOVEABLE|CONTENTS_WINDOW|CONTENTS_PLAYERCLIP|CONTENTS_GRATE)\n#endif\n'
+              wr(p,s); print('patched bspflags')
+          p=NS+'/public/igameevents.h'; s=rd(p)
+          if 'EVENT_DEBUG_ID_INIT' not in s:
+              s += '\n#ifndef EVENT_DEBUG_ID_INIT\n#define EVENT_DEBUG_ID_INIT 42\n#endif\n#ifndef EVENT_DEBUG_ID_SHUTDOWN\n#define EVENT_DEBUG_ID_SHUTDOWN 13\n#endif\n'
+              wr(p,s); print('patched igameevents debug ids')
+          p=NS+'/public/iachievementmgr.h'; s=rd(p)
+          if 'ACH_FILTER_LOCAL_PLAYER_EVENTS' not in s:
+              s += '\n#ifndef SINGLE_PLAYER_SLOT\n#define SINGLE_PLAYER_SLOT 0\n#endif\n#ifndef STEAM_PLAYER_SLOT\n#define STEAM_PLAYER_SLOT 0\n#endif\n#ifndef ACH_FILTER_LOCAL_PLAYER_EVENTS\n#define ACH_FILTER_LOCAL_PLAYER_EVENTS 0x0800\n#endif\n'
+              wr(p,s); print('patched achievement macros')
+          p=NS+'/public/tier0/basetypes.h'; s=rd(p)
+          if 'MAX_SPLITSCREEN_CLIENTS' not in s:
+              s += '\n#ifndef MAX_SPLITSCREEN_CLIENT_BITS\n#define MAX_SPLITSCREEN_CLIENT_BITS 2\n#endif\n#ifndef MAX_SPLITSCREEN_CLIENTS\n#define MAX_SPLITSCREEN_CLIENTS ( 1 << MAX_SPLITSCREEN_CLIENT_BITS )\n#endif\n'
+              wr(p,s); print('patched MAX_SPLITSCREEN_CLIENTS')
+          p=NS+'/public/tier2/tier2.h'; s=rd(p)
+          if 'FadeData_t' not in s:
+              s += '\n#ifndef L4D2_FADEDATA_COMPAT\n#define L4D2_FADEDATA_COMPAT\nenum FadeMode_t { FADE_MODE_NONE = 0, FADE_MODE_LOW, FADE_MODE_MED, FADE_MODE_HIGH, FADE_MODE_360, FADE_MODE_LEVEL, FADE_MODE_COUNT };\nstruct FadeData_t { float m_flPercentMin; float m_flPercentMax; float m_flPixelMin; float m_flPixelMax; float m_flWidth; };\nextern FadeData_t g_aFadeData[FADE_MODE_COUNT];\n#endif\n'
+              wr(p,s); print('patched FadeData_t')
+          p=NS+'/public/vphysics2/shape_interface.h'
+          if os.path.exists(p):
+              s=rd(p)
+              if 'class CPhysics2Shape;' not in s:
+                  s=s.replace('class IPhysics2Shape','class CPhysics2Shape;\n\nclass IPhysics2Shape',1)
+                  wr(p,s); print('patched CPhysics2Shape fwd decl')
+          else: print('missing shape_interface.h')
+          for f in [NS+'/game/client/wscript',NS+'/game/server/wscript']:
+              s=rd(f)
+              if '-Wno-c++11-narrowing' not in s and "features = 'c cxx'," in s:
+                  s=s.replace("features = 'c cxx',", "features = 'c cxx',\n\t\tcxxflags = ['-Wno-c++11-narrowing'],",1)
+                  wr(f,s); print('patched narrowing flag',f)
+              else: print('narrowing anchor?',f)
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
