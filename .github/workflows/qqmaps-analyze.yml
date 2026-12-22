@@ -1,0 +1,108 @@
+name: qqmaps-analyze
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.0 >/tmp/npm.log 2>&1 || (tail -30 /tmp/npm.log; exit 1)
+          npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -50 /tmp/pw-install.log; exit 1)
+      - name: Download map zips in cloud
+        run: |
+          cat > dl.mjs <<'EOF'
+          import { chromium } from 'playwright';
+          import fs from 'fs';
+          const links=[
+            {id:'map_zip',url:'https://qfile.qq.com/q/gsEPknILsc'},
+            {id:'maps_zip',url:'https://qfile.qq.com/q/wIkQyR8ehq'}
+          ];
+          fs.mkdirSync('/tmp/qqmaps',{recursive:true});
+          const res=[];
+          for(const l of links){
+            const browser=await chromium.launch({args:['--no-sandbox']});
+            const ctx=await browser.newContext({acceptDownloads:true,userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'});
+            const page=await ctx.newPage();
+            try{
+              await page.goto(l.url,{waitUntil:'domcontentloaded',timeout:60000});
+              await page.waitForTimeout(4000);
+              const dlPromise=page.waitForEvent('download',{timeout:30000});
+              let clicked=false;
+              for(const sel of ['.download-btn','.download-bar-btn','button:has-text("下载全部")']){
+                const el=page.locator(sel).first();
+                if(await el.count()>0 && await el.isVisible().catch(()=>false)){ await el.click({timeout:8000}); clicked=true; break; }
+              }
+              const dl=await dlPromise;
+              const src=await dl.path();
+              const dest='/tmp/qqmaps/'+l.id+'.zip';
+              fs.renameSync(src,dest);
+              const st=fs.statSync(dest);
+              res.push({id:l.id,url:l.url,clicked,filename:dl.suggestedFilename(),dest,size:st.size,ok:true});
+              console.log('DOWNLOADED',l.id,dest,st.size);
+            }catch(e){
+              res.push({id:l.id,url:l.url,ok:false,error:String(e).slice(0,500)});
+              console.log('FAIL',l.id,String(e));
+            }
+            await browser.close();
+          }
+          fs.writeFileSync('/tmp/qqmaps/result.json',JSON.stringify(res,null,1));
+          EOF
+          node dl.mjs
+          df -h /tmp
+          ls -lh /tmp/qqmaps
+      - name: Analyze map zips
+        run: |
+          python3 - <<'PY'
+          import json,os,zipfile,hashlib,collections
+          base='/tmp/qqmaps'; out=[]
+          for name in ('map_zip','maps_zip'):
+              p=os.path.join(base,name+'.zip')
+              if not os.path.exists(p): print('MISSING',p); continue
+              h=hashlib.sha256()
+              with open(p,'rb') as f:
+                  for c in iter(lambda:f.read(1<<20),b''): h.update(c)
+              info={'id':name,'size':os.path.getsize(p),'sha256':h.hexdigest()}
+              try:
+                  z=zipfile.ZipFile(p); infos=[i for i in z.infolist() if not i.is_dir()]
+                  info['files']=len(infos); info['uncompressed']=sum(i.file_size for i in infos)
+                  info['top']=collections.Counter(i.filename.split('/')[0] for i in infos).most_common(20)
+                  ext=collections.Counter(os.path.splitext(i.filename)[1].lower() or '(none)' for i in infos)
+                  info['ext']=ext.most_common(25)
+                  info['bsp']=[{'path':i.filename,'size':i.file_size} for i in infos if i.filename.lower().endswith('.bsp')][:200]
+                  info['vpk']=[{'path':i.filename,'size':i.file_size} for i in infos if i.filename.lower().endswith('.vpk')][:100]
+                  info['sample']=[i.filename for i in infos[:120]]
+                  info['largest']=sorted([(i.file_size,i.filename) for i in infos],reverse=True)[:30]
+              except Exception as e: info['zip_error']=str(e)[:300]
+              out.append(info)
+          json.dump(out,open('/tmp/qqmaps/analysis.json','w'),ensure_ascii=False,indent=1)
+          print(json.dumps(out,ensure_ascii=False,indent=1)[:12000])
+          PY
+      - name: Commit analysis report
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request
+          tok=os.environ.get('GH_PRIV_TOKEN','')
+          if not tok: print('no token'); raise SystemExit(0)
+          priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'qqmaps'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          data=open('/tmp/qqmaps/analysis.json','rb').read()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']
+          bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          path='reference/QQMAPS-ANALYSIS.json'
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':path,'mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: analyze QQ map/maps zip packages','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
