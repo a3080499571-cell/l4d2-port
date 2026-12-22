@@ -1,0 +1,99 @@
+name: qqfile-v040-analyze
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.0 >/tmp/npm.log 2>&1 || (tail -30 /tmp/npm.log; exit 1)
+          npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -50 /tmp/pw-install.log; exit 1)
+      - name: Download v0.4.0 zip in cloud
+        run: |
+          cat > dl.mjs <<'EOF'
+          import { chromium } from 'playwright';
+          import fs from 'fs';
+          fs.mkdirSync('/tmp/v040',{recursive:true});
+          const browser=await chromium.launch({args:['--no-sandbox']});
+          const ctx=await browser.newContext({acceptDownloads:true,userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'});
+          const page=await ctx.newPage();
+          await page.goto('https://qfile.qq.com/q/ZgVewZPpCM',{waitUntil:'domcontentloaded',timeout:60000});
+          await page.waitForTimeout(4000);
+          const dlPromise=page.waitForEvent('download',{timeout:30000});
+          for(const sel of ['.download-btn','.download-bar-btn','button:has-text("下载全部")']){
+            const el=page.locator(sel).first();
+            if(await el.count()>0 && await el.isVisible().catch(()=>false)){ await el.click({timeout:8000}); break; }
+          }
+          const dl=await dlPromise;
+          const src=await dl.path();
+          const dest='/tmp/v040/l4d2-v0.4.0-x64-multiplayer.zip';
+          fs.renameSync(src,dest);
+          console.log('DOWNLOADED',dest,fs.statSync(dest).size,dl.suggestedFilename());
+          await browser.close();
+          EOF
+          node dl.mjs
+          ls -lh /tmp/v040
+      - name: Analyze zip
+        run: |
+          python3 - <<'PY'
+          import zipfile,hashlib,os,json,collections
+          p='/tmp/v040/l4d2-v0.4.0-x64-multiplayer.zip'
+          h=hashlib.sha256()
+          with open(p,'rb') as f:
+              for c in iter(lambda:f.read(1<<20),b''): h.update(c)
+          info={'size':os.path.getsize(p),'sha256':h.hexdigest()}
+          z=zipfile.ZipFile(p); infos=[i for i in z.infolist() if not i.is_dir()]
+          info['files']=len(infos); info['uncompressed']=sum(i.file_size for i in infos)
+          info['top']=collections.Counter(i.filename.split('/')[0] for i in infos).most_common(20)
+          ext=collections.Counter(os.path.splitext(i.filename)[1].lower() or '(none)' for i in infos)
+          info['ext']=ext.most_common(25)
+          info['sample']=[i.filename for i in infos[:120]]
+          info['largest']=sorted([(i.file_size,i.filename) for i in infos],reverse=True)[:30]
+          # read text docs/readme and list code/build files
+          readmes=[]
+          for i in infos:
+              low=i.filename.lower()
+              if low.endswith(('readme.txt','readme.md','readme')) and i.file_size<200000:
+                  try: readmes.append((i.filename,z.read(i).decode('utf-8','ignore')[:1500]))
+                  except: pass
+          info['readmes']=readmes[:6]
+          info['code_files']=[i.filename for i in infos if i.filename.lower().endswith(('.cpp','.h','.hpp','.c','.cs','.sln','.vcxproj','.xmake','xmake.lua','cmakelists.txt','.lua','.py','.bat','.ps1','.md'))][:200]
+          info['exe_dll']=[(i.filename,i.file_size) for i in infos if i.filename.lower().endswith(('.exe','.dll','.so','.lib','.pdb'))][:50]
+          json.dump(info,open('/tmp/v040/analysis.json','w'),ensure_ascii=False,indent=1)
+          print(json.dumps(info,ensure_ascii=False,indent=1)[:12000])
+          PY
+      - name: Upload to private archive release
+        env:
+          GH_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          set -e
+          R=a3080499571-cell/l4d2-refdata
+          TAG=l4d2-v0.4.0-x64-multiplayer-20261222
+          gh release view "$TAG" --repo "$R" >/dev/null 2>&1 || gh release create "$TAG" --repo "$R" --title "l4d2 v0.4.0 x64 multiplayer (private archive)" --notes "Mirrored from QQ flash link https://qfile.qq.com/q/ZgVewZPpCM"
+          gh release upload "$TAG" /tmp/v040/l4d2-v0.4.0-x64-multiplayer.zip --repo "$R" --clobber
+      - name: Commit analysis report to main private repo
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request
+          tok=os.environ.get('GH_PRIV_TOKEN',''); priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          if not tok: raise SystemExit(0)
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'v040'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          data=open('/tmp/v040/analysis.json','rb').read()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']; bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':'reference/L4D2-V040-ANALYSIS.json','mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'reference: analyze l4d2 v0.4.0 x64 multiplayer package','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
