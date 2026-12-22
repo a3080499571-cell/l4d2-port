@@ -109,6 +109,9 @@ jobs:
           if '#include <stdio.h>' not in s:
               s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#include <stdio.h>',1)
               wr(p,s); print('patched utlhash stdio')
+          if '#undef fopen' not in s:
+              s=s.replace('#include <stdio.h>','#include <stdio.h>\n#ifdef fopen\n#undef fopen\n#endif',1)
+              wr(p,s); print('patched utlhash undef fopen')
           PY
       - name: Apply L4D2 client type compatibility
         continue-on-error: true
@@ -510,6 +513,16 @@ jobs:
                   s=s.replace("features = 'c cxx',", "features = 'c cxx',\n\t\tcxxflags = ['-Wno-c++11-narrowing'],",1)
                   wr(f,s); print('patched narrowing flag',f)
               else: print('narrowing anchor?',f)
+          p=NS+'/public/game/server/iplayerinfo.h'; s=rd(p)
+          if 'virtual bool IsReplay() = 0;' in s:
+              s=s.replace('virtual bool IsReplay() = 0;','virtual bool IsReplay() { return false; }',1)
+              wr(p,s); print('patched IsReplay default')
+          else: print('IsReplay already/no change')
+          p=NS+'/game/client/viewpostprocess.cpp'; s=rd(p)
+          if 'shaderapi/ishadershadow.h' not in s:
+              s='#include "shaderapi/ishadershadow.h"\n'+s
+              wr(p,s); print('added ishadershadow include to viewpostprocess')
+          else: print('viewpostprocess already has ishadershadow')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
