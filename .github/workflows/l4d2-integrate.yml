@@ -45,7 +45,6 @@ jobs:
           git -C /tmp/nsrc checkout -- . 2>/dev/null || true
           cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
-          git -C /tmp/nsrc checkout -- game/server/nav_pathfind.h 2>/dev/null || true
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2
@@ -83,7 +82,7 @@ jobs:
         continue-on-error: true
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def rd(p): return open(p, encoding='utf-8', errors='ignore').read()
           def wr(p,s): open(p,'w',encoding='utf-8').write(s)
           p='/tmp/nsrc/public/datamap.h'; s=rd(p)
@@ -565,10 +564,98 @@ jobs:
           if '\t\ttype m_Value[count];' in s:
               s=s.replace('\t\ttype m_Value[count];', '\tpublic: \\\n\t\ttype m_Value[count];',1)
               wr(p,s); print('patched CNetworkArray m_Value public')
-          try:
-              shutil.copy(NS+'/game/server/NextBot/NextBotEventResponderInterface.h', NS+'/game/server/nextbot/nextboteventresponderinterface.h')
-              print('replaced lowercase NextBotEventResponderInterface with nillerusr version')
-          except Exception as e: print('NextBot copy err',e)
+          p=NS+'/game/server/nextbot/nextboteventresponderinterface.h'; s=rd(p)
+          if 'OnWeaponFired' not in s:
+              decl='\n\tvirtual void OnWeaponFired( CBaseCombatCharacter *whoFired, CBaseCombatWeapon *weapon );\n\tvirtual void OnActorEmoted( CBaseCombatCharacter *emoter, int emote );\n\tvirtual void OnTerritoryContested( int territoryID );\n\tvirtual void OnTerritoryCaptured( int territoryID );\n\tvirtual void OnTerritoryLost( int territoryID );\n\tvirtual void OnWin( void );\n\tvirtual void OnLose( void );\n'
+              if 'virtual void OnCommandString( const char *command );' in s:
+                  s=s.replace('virtual void OnCommandString( const char *command );', 'virtual void OnCommandString( const char *command );'+decl,1)
+              defs='''
+          #ifndef L4D2_NEXTBOT_EVENT_COMPAT
+          #define L4D2_NEXTBOT_EVENT_COMPAT
+          inline void INextBotEventResponder::OnWeaponFired( CBaseCombatCharacter *whoFired, CBaseCombatWeapon *weapon ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnWeaponFired( whoFired, weapon ); }
+          inline void INextBotEventResponder::OnActorEmoted( CBaseCombatCharacter *emoter, int emote ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnActorEmoted( emoter, emote ); }
+          inline void INextBotEventResponder::OnTerritoryContested( int territoryID ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnTerritoryContested( territoryID ); }
+          inline void INextBotEventResponder::OnTerritoryCaptured( int territoryID ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnTerritoryCaptured( territoryID ); }
+          inline void INextBotEventResponder::OnTerritoryLost( int territoryID ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnTerritoryLost( territoryID ); }
+          inline void INextBotEventResponder::OnWin( void ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnWin(); }
+          inline void INextBotEventResponder::OnLose( void ) { for ( INextBotEventResponder *sub = FirstContainedResponder(); sub; sub = NextContainedResponder( sub ) ) sub->OnLose(); }
+          #endif
+          '''
+              s += defs; wr(p,s); print('patched NextBot L4D events')
+          p=NS+'/game/server/nav_area.h'; s=rd(p)
+          if 'ComputeAdjacentConnectionHeightChange' not in s:
+              if 'NavTraverseType GetParentHow( void ) const' in s:
+                  s=s.replace('NavTraverseType GetParentHow( void ) const', 'float ComputeAdjacentConnectionHeightChange( const CNavArea *destinationArea ) const;\n\tNavTraverseType GetParentHow( void ) const',1)
+              s += '''
+          #ifndef L4D2_NAV_HEIGHT_CHANGE_COMPAT
+          #define L4D2_NAV_HEIGHT_CHANGE_COMPAT
+          inline float CNavArea::ComputeAdjacentConnectionHeightChange( const CNavArea *destinationArea ) const
+          {
+          	int dir;
+          	for( dir=0; dir<NUM_DIRECTIONS; ++dir ) { if ( IsConnected( destinationArea, (NavDirType)dir ) ) break; }
+          	if ( dir == NUM_DIRECTIONS ) return FLT_MAX;
+          	Vector myEdge; float halfWidth;
+          	ComputePortal( destinationArea, (NavDirType)dir, &myEdge, &halfWidth );
+          	Vector otherEdge;
+          	destinationArea->ComputePortal( this, OppositeDirection( (NavDirType)dir ), &otherEdge, &halfWidth );
+          	return otherEdge.z - myEdge.z;
+          }
+          #endif
+          '''
+              wr(p,s); print('patched nav_area height change')
+          p=NS+'/game/server/nav_pathfind.h'; s=rd(p)
+          if 'inline void CollectSurroundingAreas' not in s:
+              s += '''
+          #ifndef L4D2_COLLECT_SURROUNDING_COMPAT
+          #define L4D2_COLLECT_SURROUNDING_COMPAT
+          inline void CollectSurroundingAreas( CUtlVector< CNavArea * > *nearbyAreaVector, CNavArea *startArea, float travelDistanceLimit = 1500.0f, float maxStepUpLimit = StepHeight, float maxDropDownLimit = 100.0f )
+          {
+          	nearbyAreaVector->RemoveAll();
+          	if ( startArea )
+          	{
+          		CNavArea::MakeNewMarker();
+          		CNavArea::ClearSearchLists();
+          		startArea->AddToOpenList();
+          		startArea->SetTotalCost( 0.0f );
+          		startArea->SetCostSoFar( 0.0f );
+          		startArea->SetParent( NULL );
+          		startArea->Mark();
+          		while( !CNavArea::IsOpenListEmpty() )
+          		{
+          			CNavArea *area = CNavArea::PopOpenList();
+          			if ( travelDistanceLimit > 0.0f && area->GetCostSoFar() > travelDistanceLimit ) continue;
+          			if ( area->GetParent() )
+          			{
+          				float deltaZ = area->GetParent()->ComputeAdjacentConnectionHeightChange( area );
+          				if ( deltaZ > maxStepUpLimit ) continue;
+          				if ( deltaZ < -maxDropDownLimit ) continue;
+          			}
+          			nearbyAreaVector->AddToTail( area );
+          			area->Mark();
+          			for( int dir=0; dir<NUM_DIRECTIONS; ++dir )
+          			{
+          				int count = area->GetAdjacentCount( (NavDirType)dir );
+          				for( int i=0; i<count; ++i )
+          				{
+          					CNavArea *adjArea = area->GetAdjacentArea( (NavDirType)dir, i );
+          					if ( adjArea->IsBlocked( TEAM_ANY ) ) continue;
+          					if ( !adjArea->IsMarked() )
+          					{
+          						adjArea->SetTotalCost( 0.0f );
+          						adjArea->SetParent( area );
+          						float distAlong = area->GetCostSoFar();
+          						distAlong += ( adjArea->GetCenter() - area->GetCenter() ).Length();
+          						adjArea->SetCostSoFar( distAlong );
+          						adjArea->AddToOpenList();
+          					}
+          				}
+          			}
+          		}
+          	}
+          }
+          #endif
+          '''
+              wr(p,s); print('patched CollectSurroundingAreas impl')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
