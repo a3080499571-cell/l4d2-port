@@ -107,11 +107,11 @@ jobs:
               wr(f,s); print('patched defines',f)
           p='/tmp/nsrc/public/tier1/utlhash.h'; s=rd(p)
           if '#include <stdio.h>' not in s:
-              s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#include <stdio.h>',1)
-              wr(p,s); print('patched utlhash stdio')
-          if '#undef fopen' not in s:
-              s=s.replace('#include <stdio.h>','#include <stdio.h>\n#ifdef fopen\n#undef fopen\n#endif',1)
-              wr(p,s); print('patched utlhash undef fopen')
+              s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#ifdef fopen\n#undef fopen\n#endif\n#include <stdio.h>',1)
+              wr(p,s); print('patched utlhash fopen/stdio')
+          elif s.find('#undef fopen')<0 or s.find('#undef fopen')>s.find('#include <stdio.h>'):
+              s=s.replace('#include <stdio.h>','#ifdef fopen\n#undef fopen\n#endif\n#include <stdio.h>',1)
+              wr(p,s); print('patched utlhash undef before stdio')
           PY
       - name: Apply L4D2 client type compatibility
         continue-on-error: true
@@ -484,6 +484,9 @@ jobs:
           if 'CONTENTS_IGNORE_GHOSTS' not in s:
               s += '\n#ifndef CONTENTS_IGNORE_GHOSTS\n#define CONTENTS_IGNORE_GHOSTS 0x200\n#endif\n#ifndef MASK_DEFAULTPLAYERSOLID\n#define MASK_DEFAULTPLAYERSOLID (CONTENTS_SOLID|CONTENTS_MOVEABLE|CONTENTS_PLAYERCLIP|CONTENTS_WINDOW|CONTENTS_MONSTER|CONTENTS_GRATE)\n#endif\n#ifndef MASK_DEFAULTPLAYERSOLID_BRUSHONLY\n#define MASK_DEFAULTPLAYERSOLID_BRUSHONLY (CONTENTS_SOLID|CONTENTS_MOVEABLE|CONTENTS_WINDOW|CONTENTS_PLAYERCLIP|CONTENTS_GRATE)\n#endif\n'
               wr(p,s); print('patched bspflags')
+          if 'MASK_L4D_VISION' not in s:
+              s += '\n#ifndef MASK_L4D_VISION\n#define MASK_L4D_VISION (MASK_BLOCKLOS_AND_NPCS|CONTENTS_IGNORE_NODRAW_OPAQUE)\n#endif\n#ifndef CONTENTS_PZ\n#define CONTENTS_PZ 0x80000000\n#endif\n'
+              wr(p,s); print('patched bspflags L4D vision/PZ')
           p=NS+'/public/igameevents.h'; s=rd(p)
           if 'EVENT_DEBUG_ID_INIT' not in s:
               s += '\n#ifndef EVENT_DEBUG_ID_INIT\n#define EVENT_DEBUG_ID_INIT 42\n#endif\n#ifndef EVENT_DEBUG_ID_SHUTDOWN\n#define EVENT_DEBUG_ID_SHUTDOWN 13\n#endif\n'
@@ -523,6 +526,31 @@ jobs:
               s='#include "shaderapi/ishadershadow.h"\n'+s
               wr(p,s); print('added ishadershadow include to viewpostprocess')
           else: print('viewpostprocess already has ishadershadow')
+          p=NS+'/common/xbox/xboxstubs.h'; s=rd(p)
+          if 'XBX_GetUserId' not in s:
+              s += '\n#ifndef L4D2_XBX_GETUSERID_COMPAT\n#define L4D2_XBX_GETUSERID_COMPAT\nFORCEINLINE int XBX_GetUserId( int nSlot ) { return nSlot; }\n#endif\n'
+              wr(p,s); print('patched XBX_GetUserId')
+          p=NS+'/game/shared/physics_shared.h'; s=rd(p)
+          if 'class IPhysics2World;' not in s:
+              s='class IPhysics2World;\n'+s; wr(p,s); print('patched IPhysics2World fwd')
+          p=NS+'/public/tier1/convar.h'; s=rd(p)
+          if 'template <typename T> T Get( void ) const;' not in s:
+              s2=re.sub(r'(FORCEINLINE_CVAR\s+char const\s+\*GetString\( void \) const;)', r'\1\n\ttemplate <typename T> T Get( void ) const;', s, count=1)
+              if s2!=s:
+                  spec='''\ntemplate <> FORCEINLINE_CVAR float ConVar::Get<float>( void ) const { return GetFloat(); }\ntemplate <> FORCEINLINE_CVAR int ConVar::Get<int>( void ) const { return GetInt(); }\ntemplate <> FORCEINLINE_CVAR bool ConVar::Get<bool>( void ) const { return GetBool(); }\ntemplate <> FORCEINLINE_CVAR const char *ConVar::Get<const char *>( void ) const { return GetString(); }\n\n'''
+                  if 'class ConVarRef' in s2: s2=s2.replace('class ConVarRef', spec+'class ConVarRef',1)
+                  wr(p,s2); print('patched ConVar::Get<T>')
+              else: print('MISS ConVar GetString pattern')
+          import shutil
+          shutil.copy(L+'/public/tier1/utlpriorityqueue.h', NS+'/public/tier1/utlpriorityqueue.h'); print('replaced utlpriorityqueue.h')
+          p=NS+'/game/server/nav_pathfind.h'; s=rd(p)
+          if 'L4D2_COLLECT_SURROUNDING_COMPAT' not in s:
+              s += '\n#ifndef L4D2_COLLECT_SURROUNDING_COMPAT\n#define L4D2_COLLECT_SURROUNDING_COMPAT\ntemplate <typename Functor>\ninline void CollectSurroundingAreas( CNavArea *startArea, const Vector &startPos, Functor &func, float maxRange = -1.0f, unsigned int options = 0, int teamID = TEAM_ANY )\n{\n\tSearchSurroundingAreas( startArea, startPos, func, maxRange, options, teamID );\n}\n#endif\n'
+              wr(p,s); print('patched CollectSurroundingAreas wrapper')
+          p=NS+'/public/mathlib/mathlib.h'; s=rd(p)
+          if 'FastSqrtEst' not in s:
+              s += '\n#ifndef L4D2_FASTSQRTest_COMPAT\n#define L4D2_FASTSQRTest_COMPAT\ninline float FastSqrtEst( float x ) { return FastSqrt( x ); }\n#endif\n'
+              wr(p,s); print('patched FastSqrtEst')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
