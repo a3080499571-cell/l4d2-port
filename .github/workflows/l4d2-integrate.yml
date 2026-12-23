@@ -538,8 +538,12 @@ jobs:
               s2=re.sub(r'(FORCEINLINE_CVAR\s+char const\s+\*GetString\( void \) const;)', r'\1\n\ttemplate <typename T> T Get( void ) const;', s, count=1)
               if s2!=s:
                   spec='''\ntemplate <> FORCEINLINE_CVAR float ConVar::Get<float>( void ) const { return GetFloat(); }\ntemplate <> FORCEINLINE_CVAR int ConVar::Get<int>( void ) const { return GetInt(); }\ntemplate <> FORCEINLINE_CVAR bool ConVar::Get<bool>( void ) const { return GetBool(); }\ntemplate <> FORCEINLINE_CVAR const char *ConVar::Get<const char *>( void ) const { return GetString(); }\n\n'''
-                  if 'class ConVarRef' in s2: s2=s2.replace('class ConVarRef', spec+'class ConVarRef',1)
-                  wr(p,s2); print('patched ConVar::Get<T>')
+                  mm=re.search(r'class ConVar\s*:\s*public ConCommandBase,\s*public IConVar\s*\{', s2)
+                  if mm:
+                      end=s2.find('\n};', mm.end())
+                      if end>0: s2=s2[:end+3]+spec+s2[end+3:]; wr(p,s2); print('patched ConVar::Get<T> after class')
+                      else: print('MISS ConVar class end')
+                  else: print('MISS ConVar class match')
               else: print('MISS ConVar GetString pattern')
           import shutil
           shutil.copy(L+'/public/tier1/utlpriorityqueue.h', NS+'/public/tier1/utlpriorityqueue.h'); print('replaced utlpriorityqueue.h')
