@@ -45,6 +45,7 @@ jobs:
           git -C /tmp/nsrc checkout -- . 2>/dev/null || true
           cp -r /tmp/l4d2/game/client/. /tmp/nsrc/game/client/
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
+          git -C /tmp/nsrc checkout -- game/server/nav_pathfind.h 2>/dev/null || true
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2
@@ -105,13 +106,14 @@ jobs:
               if 'TEMPLATE_STATIC' not in s:
                   s=s.replace('defines = game["defines"]','defines = game["defines"] + ["TEMPLATE_STATIC="]')
               wr(f,s); print('patched defines',f)
-          p='/tmp/nsrc/public/tier1/utlhash.h'; s=rd(p)
-          if '#include <stdio.h>' not in s:
-              s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#ifdef fopen\n#undef fopen\n#endif\n#include <stdio.h>',1)
-              wr(p,s); print('patched utlhash fopen/stdio')
-          elif s.find('#undef fopen')<0 or s.find('#undef fopen')>s.find('#include <stdio.h>'):
-              s=s.replace('#include <stdio.h>','#ifdef fopen\n#undef fopen\n#endif\n#include <stdio.h>',1)
-              wr(p,s); print('patched utlhash undef before stdio')
+          for hp in ['/tmp/nsrc/public/tier1/utlhash.h','/tmp/nsrc/external/vpc/public/tier1/utlhash.h']:
+              if not os.path.exists(hp): continue
+              s=rd(hp)
+              if '#include <stdio.h>' not in s:
+                  s=s.replace('#define UTLHASH_H','#define UTLHASH_H\n#ifdef fopen\n#undef fopen\n#endif\n#include <stdio.h>',1)
+              if '\tpDebugFp = fopen(' in s:
+                  s=s.replace('\tpDebugFp = fopen(', '#ifdef fopen\n#undef fopen\n#endif\n\tpDebugFp = fopen(',1)
+              wr(hp,s); print('patched utlhash',hp)
           PY
       - name: Apply L4D2 client type compatibility
         continue-on-error: true
@@ -547,14 +549,26 @@ jobs:
               else: print('MISS ConVar GetString pattern')
           import shutil
           shutil.copy(L+'/public/tier1/utlpriorityqueue.h', NS+'/public/tier1/utlpriorityqueue.h'); print('replaced utlpriorityqueue.h')
-          p=NS+'/game/server/nav_pathfind.h'; s=rd(p)
-          if 'L4D2_COLLECT_SURROUNDING_COMPAT' not in s:
-              s += '\n#ifndef L4D2_COLLECT_SURROUNDING_COMPAT\n#define L4D2_COLLECT_SURROUNDING_COMPAT\ntemplate <typename Functor>\ninline void CollectSurroundingAreas( CNavArea *startArea, const Vector &startPos, Functor &func, float maxRange = -1.0f, unsigned int options = 0, int teamID = TEAM_ANY )\n{\n\tSearchSurroundingAreas( startArea, startPos, func, maxRange, options, teamID );\n}\n#endif\n'
-              wr(p,s); print('patched CollectSurroundingAreas wrapper')
           p=NS+'/public/mathlib/mathlib.h'; s=rd(p)
           if 'FastSqrtEst' not in s:
               s += '\n#ifndef L4D2_FASTSQRTest_COMPAT\n#define L4D2_FASTSQRTest_COMPAT\ninline float FastSqrtEst( float x ) { return FastSqrt( x ); }\n#endif\n'
               wr(p,s); print('patched FastSqrtEst')
+          p=NS+'/public/const.h'; s=rd(p)
+          if 'FL_FREEZING' not in s:
+              s += '\n#ifndef FL_FREEZING\n#define FL_FREEZING (1<<31)\n#endif\n'
+              wr(p,s); print('patched FL_FREEZING')
+          p=NS+'/public/tier0/platform.h'; s=rd(p)
+          if 'GetCurrentDayOfTheYear' not in s:
+              s += '\n#ifndef L4D2_GETDAYOFYEAR_COMPAT\n#define L4D2_GETDAYOFYEAR_COMPAT\ninline void GetCurrentDayOfTheYear( int *pDay ) { if ( pDay ) *pDay = 0; }\n#endif\n'
+              wr(p,s); print('patched GetCurrentDayOfTheYear')
+          p=NS+'/public/networkvar.h'; s=rd(p)
+          if '\t\ttype m_Value[count];' in s:
+              s=s.replace('\t\ttype m_Value[count];', '\tpublic: \\\n\t\ttype m_Value[count];',1)
+              wr(p,s); print('patched CNetworkArray m_Value public')
+          try:
+              shutil.copy(NS+'/game/server/NextBot/NextBotEventResponderInterface.h', NS+'/game/server/nextbot/nextboteventresponderinterface.h')
+              print('replaced lowercase NextBotEventResponderInterface with nillerusr version')
+          except Exception as e: print('NextBot copy err',e)
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
