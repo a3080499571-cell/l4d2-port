@@ -49,7 +49,7 @@ jobs:
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           find /tmp/nsrc/game -name '*.vpc' -exec sed -i 's/fopen=dont_use_fopen;//g' {} + 2>/dev/null || true
           mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2 /tmp/nsrc/common
-          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h; do
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h public/tier0/cache_hints.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
           done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
@@ -825,6 +825,67 @@ jobs:
           s2=re.sub(r'(->|\.)fieldOffset\b(?!\[)', r'\1fieldOffset[TD_OFFSET_NORMAL]', s)
           if s2!=s: wr(p,s2); print('patched saverestore.cpp fieldOffset')
           # invoke RecreatePanel? done
+          PY
+      - name: Apply batch 13 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          def rep(path, old, new, label, count=0):
+              if not os.path.exists(path): print('MISSFILE',path,label); return
+              s=rd(path); s2=s.replace(old,new) if count==0 else s.replace(old,new,count)
+              if s2!=s: wr(path,s2); print('patched',label)
+              else: print('MISS',label)
+          # c_baselesson offsetof qualified member
+          p=NS+'/game/client/c_baselesson.cpp'; s=rd(p)
+          s2=s.replace('offsetof( CScriptedIconLesson, CScriptedIconLesson::_varName )','offsetof( CScriptedIconLesson, _varName )')
+          if s2!=s: wr(p,s2); print('patched c_baselesson offsetof')
+          # saverestore_utlvector initializer braces for fieldOffset[2]
+          p=NS+'/game/shared/saverestore_utlvector.h'; s=rd(p)
+          s2=s.replace('offsetof(classNameTypedef,name), 1, FTYPEDESC_SAVE','{ offsetof(classNameTypedef,name), 0 }, 1, FTYPEDESC_SAVE')
+          if s2!=s: wr(p,s2); print('patched saverestore_utlvector fieldOffset brace')
+          # InfectedWoundRenderData include
+          for fp in [NS+'/game/client/terror/zombiebot/clientinfected.h',NS+'/game/client/terror/infectedragdoll.h']:
+              if os.path.exists(fp):
+                  t=rd(fp)
+                  if 'infectedwoundrenderdata.h' not in t:
+                      t='#include "infectedwoundrenderdata.h"\n'+t; wr(fp,t); print('patched infectedwound include',fp)
+          # ParticleSystemSearchResult typedef
+          p=NS+'/public/toolframework/itoolentity.h'; s=rd(p)
+          if 'ParticleSystemSearchResult' not in s:
+              s += '\n#ifndef L4D2_PARTICLE_SEARCH_RESULT\n#define L4D2_PARTICLE_SEARCH_RESULT\ntypedef void *ParticleSystemSearchResult;\n#endif\n'
+              wr(p,s); print('patched ParticleSystemSearchResult')
+          # g_pBIK/g_pAVI decl in client cbase.h
+          p=NS+'/game/client/cbase.h'; s=rd(p)
+          if 'g_pBIK' not in s:
+              s += '\n#ifndef L4D2_BIKAVI_DECL\n#define L4D2_BIKAVI_DECL\nclass IBik; class IAvi; extern IBik *g_pBIK; extern IAvi *g_pAVI;\n#endif\n'
+              wr(p,s); print('patched client cbase g_pBIK/g_pAVI')
+          # g_pMatchFramework decl in shareddefs.h
+          p=NS+'/game/shared/shareddefs.h'; s=rd(p)
+          if 'g_pMatchFramework' not in s:
+              s += '\n#ifndef L4D2_MATCHFRAMEWORK_DECL\n#define L4D2_MATCHFRAMEWORK_DECL\nclass IMatchFramework; extern IMatchFramework *g_pMatchFramework;\n#endif\n'
+              wr(p,s); print('patched shareddefs g_pMatchFramework')
+          # RecreatePanel calls -> ShowPanel
+          p=NS+'/game/client/terror/vgui/terrorviewport.cpp'; s=rd(p)
+          s2=s.replace('GetViewPortInterface()->RecreatePanel( PANEL_SPAWNMODE );','GetViewPortInterface()->ShowPanel( PANEL_SPAWNMODE, true );')
+          s2=s2.replace('GetViewPortInterface()->RecreatePanel( PANEL_SPAWNHUNTER );','GetViewPortInterface()->ShowPanel( PANEL_SPAWNHUNTER, true );')
+          if s2!=s: wr(p,s2); print('patched terrorviewport RecreatePanel calls')
+          # C_AnimationLayer m_nSequence access
+          p=NS+'/game/client/animationlayer.h'; s=rd(p)
+          s2=re.sub(r'(\n\s*)(CRangeCheckedVar<int, -1, 65535, 0>\s+m_nSequence;)', r'\1public: \2 private:', s, count=1)
+          if s2!=s: wr(p,s2); print('patched animationlayer m_nSequence public')
+          # m_clrRender access in c_baseentity.h
+          p=NS+'/game/client/c_baseentity.h'; s=rd(p)
+          if 'public: CNetworkColor32( m_clrRender );' not in s:
+              s2=s.replace('CNetworkColor32( m_clrRender );','public: CNetworkColor32( m_clrRender );',1)
+              if s2!=s: wr(p,s2); print('patched c_baseentity m_clrRender public')
+          # cache_hints.h fallback if missing
+          p=NS+'/public/tier0/cache_hints.h'
+          if not os.path.exists(p):
+              wr(p,'#ifndef CACHE_HINTS_H\n#define CACHE_HINTS_H\n#define CACHE_LINE_SIZE 64\n#endif\n'); print('created cache_hints.h')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
