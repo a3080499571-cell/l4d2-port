@@ -47,6 +47,7 @@ jobs:
           cp -r /tmp/l4d2/game/server/. /tmp/nsrc/game/server/
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
+          find /tmp/nsrc/game -name '*.vpc' -exec sed -i 's/fopen=dont_use_fopen;//g' {} + 2>/dev/null || true
           mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2
           for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
@@ -656,6 +657,25 @@ jobs:
           #endif
           '''
               wr(p,s); print('patched CollectSurroundingAreas impl')
+          p=NS+'/public/game/client/iviewport.h'; s=rd(p)
+          if 'GetViewPortInterface' not in s:
+              k=s.rfind('#endif')
+              if k>=0: s=s[:k]+'extern IViewPort *GetViewPortInterface();\nextern IViewPort *GetFullscreenViewPortInterface();\n'+s[k:]
+              else: s += '\nextern IViewPort *GetViewPortInterface();\nextern IViewPort *GetFullscreenViewPortInterface();\n'
+              wr(p,s); print('patched iviewport GetViewPortInterface')
+          p=NS+'/public/tier1/ilocalize.h'; s=rd(p)
+          if 'FindSafe' not in s:
+              s=s.replace('virtual wchar_t *Find(char const *tokenName) = 0;', 'virtual wchar_t *Find(char const *tokenName) = 0;\n\tconst wchar_t *FindSafe(char const *tokenName) { const wchar_t *p = Find(tokenName); return p ? p : L\"\"; }',1)
+              wr(p,s); print('patched ILocalize FindSafe')
+          p=NS+'/public/tier1/utlobjectreference.h'; s=rd(p)
+          if 'IsValid() const' not in s:
+              s=s.replace('FORCEINLINE bool operator==( const CUtlReference& o ) const', 'FORCEINLINE bool IsValid() const { return m_pObject != NULL; }\n\tFORCEINLINE bool operator==( const T *p ) const { return m_pObject == p; }\n\tFORCEINLINE bool operator!=( const T *p ) const { return m_pObject != p; }\n\tFORCEINLINE bool operator==( const CUtlReference& o ) const',1)
+              wr(p,s); print('patched CUtlReference IsValid/op==')
+          p=NS+'/public/particles/particles.h'; s=rd(p)
+          if 'IsEmitting' not in s:
+              s=s.replace('bool IsValid( void ) const;', 'bool IsValid( void ) const;\n\tbool IsEmitting( void ) const;',1)
+              s += '\n#ifndef L4D2_ISEMITTING_COMPAT\n#define L4D2_ISEMITTING_COMPAT\nFORCEINLINE bool CParticleCollection::IsEmitting( void ) const { return !m_bEmissionStopped; }\n#endif\n'
+              wr(p,s); print('patched CParticleCollection IsEmitting')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
