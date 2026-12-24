@@ -48,8 +48,8 @@ jobs:
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           find /tmp/nsrc/game -name '*.vpc' -exec sed -i 's/fopen=dont_use_fopen;//g' {} + 2>/dev/null || true
-          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2
-          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h; do
+          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2 /tmp/nsrc/common
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
           done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
@@ -750,6 +750,81 @@ jobs:
           s=s.replace('(int)inputSource','(intptr_t)inputSource').replace('(int)dataDesc->fieldOffset','dataDesc->fieldOffset[TD_OFFSET_NORMAL]'); wr(p,s); print('func_elevator casts')
           p=NS+'/game/server/triggers.cpp'; s=rd(p)
           s=s.replace('(int)this','(intptr_t)this').replace('(int)dataDesc->fieldOffset','dataDesc->fieldOffset[TD_OFFSET_NORMAL]').replace('(int)pObject','(int)(intptr_t)pObject'); wr(p,s); print('triggers casts')
+          PY
+      - name: Apply batch 12 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          def add_guard(p,text,guard):
+              if not os.path.exists(p): print('MISSFILE',p); return
+              s=rd(p)
+              if guard not in s:
+                  s += '\n#ifndef '+guard+'\n#define '+guard+'\n'+text+'\n#endif\n'
+                  wr(p,s); print('patched',p,guard)
+          # tier2/tier3 extern globals
+          add_guard(NS+'/public/tier2/tier2.h','class IMatchFramework;\nextern IMatchFramework *g_pMatchFramework;','L4D2_MATCHFRAMEWORK_DECL')
+          add_guard(NS+'/public/tier3/tier3.h','class IBik;\nclass IAvi;\nextern IBik *g_pBIK;\nextern IAvi *g_pAVI;','L4D2_BIKAVI_DECL')
+          # IViewPort RecreatePanel
+          p=NS+'/public/game/client/iviewport.h'; s=rd(p)
+          if 'RecreatePanel' not in s:
+              s=re.sub(r'(abstract_class IViewPort\s*\n\s*\{)', r'\1\npublic:\n\tvirtual void RecreatePanel( const char *szPanelName ) {}\n', s, count=1)
+              wr(p,s); print('patched IViewPort RecreatePanel')
+          # CViewSetup field
+          p=NS+'/public/view_shared.h'; s=rd(p)
+          if 'm_bDrawWorldNormal' not in s:
+              s=s.replace('m_bRenderToSubrectOfLargerScreen;','m_bRenderToSubrectOfLargerScreen;\n\tbool m_bDrawWorldNormal;',1)
+              wr(p,s); print('patched CViewSetup m_bDrawWorldNormal')
+          # CStudioHdr name()
+          p=NS+'/public/studio.h'; s=rd(p)
+          if 'const char *name() const' not in s:
+              s=s.replace('inline const studiohdr_t\t*GetRenderHdr( void ) const { return m_pStudioHdr; };','inline const studiohdr_t\t*GetRenderHdr( void ) const { return m_pStudioHdr; };\n\tinline const char *name() const { return m_pStudioHdr ? m_pStudioHdr->name : ""; }',1)
+              wr(p,s); print('patched CStudioHdr name')
+          # const.h extra defines
+          p=NS+'/public/const.h'; s=rd(p)
+          if 'GPU_RESOLVE_ALIGNMENT' not in s:
+              s += '\n#ifndef GPU_RESOLVE_ALIGNMENT\n#define GPU_RESOLVE_ALIGNMENT 8\n#endif\n'
+          if 'COLLISION_GROUP_DEBRIS_BLOCK_PROJECTILE' not in s:
+              s += '\n#ifndef COLLISION_GROUP_DEBRIS_BLOCK_PROJECTILE\n#define COLLISION_GROUP_DEBRIS_BLOCK_PROJECTILE 21\n#endif\n'
+          wr(p,s); print('patched const.h alignment/collision')
+          # EmitSound_t field
+          p=NS+'/game/shared/shareddefs.h'; s=rd(p)
+          if 'm_nSpecialDSP' not in s:
+              # insert inside EmitSound_t before closing }; first occurrence after struct EmitSound_t
+              i=s.find('struct EmitSound_t'); j=s.find('\n};', i) if i>=0 else -1
+              if j>0:
+                  s=s[:j]+'\n\tint m_nSpecialDSP;'+s[j:]
+                  wr(p,s); print('patched EmitSound_t m_nSpecialDSP')
+              else: print('MISS EmitSound_t')
+          # C_AnimationLayer m_nSequence public: just add public: before and private: after line
+          p=NS+'/game/client/animationlayer.h'; s=rd(p)
+          if 'CRangeCheckedVar<int, -1, 65535, 0>\tm_nSequence;' in s:
+              s=s.replace('CRangeCheckedVar<int, -1, 65535, 0>\tm_nSequence;','public: CRangeCheckedVar<int, -1, 65535, 0>\tm_nSequence; private:',1)
+              wr(p,s); print('patched C_AnimationLayer m_nSequence public')
+          # IPhysics2 functions/methods
+          p=NS+'/public/vphysics_interface.h'; s=rd(p)
+          if 'GetPhysics2Constraint' not in s:
+              s=re.sub(r'(abstract_class IPhysicsConstraint\s*\n\s*\{)', r'\1\npublic:\n\tIPhysics2Constraint *GetPhysics2Constraint() { return NULL; }\n', s, count=1)
+              s += '\n#ifndef L4D2_VPHYSICS2_FUNCS\n#define L4D2_VPHYSICS2_FUNCS\nclass IPhysicsObject; class IPhysics2Actor; class IPhysicsConstraint; class IPhysics2Constraint;\ninline IPhysics2Actor *GetPhysics2Actor( IPhysicsObject * ) { return NULL; }\ninline IPhysics2Actor *GetPhysics2Actor( IPhysicsConstraint * ) { return NULL; }\n#endif\n'
+              wr(p,s); print('patched GetPhysics2Actor/Constraint stubs')
+          # terrorgun CreateEvent arity
+          p=NS+'/game/shared/terror/weapons/terrorgun.cpp'; s=rd(p)
+          if 'CreateEvent( "weapon_pickup", false, &g_WeaponPickupEvent )' in s:
+              s=s.replace('CreateEvent( "weapon_pickup", false, &g_WeaponPickupEvent )','CreateEvent( "weapon_pickup", false )')
+              wr(p,s); print('patched terrorgun CreateEvent arity')
+          # gamemovement.cpp trace list
+          p=NS+'/game/shared/gamemovement.cpp'; s=rd(p)
+          s=s.replace('enginetrace->AllocTraceListData()','(ITraceListData *)NULL')
+          s=s.replace('enginetrace->SetupLeafAndEntityListBox( moveMins, moveMaxs, m_pTraceListData );','enginetrace->SetupLeafAndEntityListBox( moveMins, moveMaxs, *m_pTraceListData );')
+          wr(p,s); print('patched gamemovement.cpp trace list')
+          # saverestore.cpp fieldOffset array accesses
+          p=NS+'/game/shared/saverestore.cpp'; s=rd(p)
+          s2=re.sub(r'(->|\.)fieldOffset\b(?!\[)', r'\1fieldOffset[TD_OFFSET_NORMAL]', s)
+          if s2!=s: wr(p,s2); print('patched saverestore.cpp fieldOffset')
+          # invoke RecreatePanel? done
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
