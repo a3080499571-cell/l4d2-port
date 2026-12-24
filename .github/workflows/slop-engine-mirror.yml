@@ -1,0 +1,124 @@
+name: slop-engine-mirror
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Clone slop-engine
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/sbga-tech/slop-engine.git /tmp/slop
+          cd /tmp/slop
+          echo "COMMIT=$(git rev-parse HEAD)" > /tmp/slop_meta.txt
+          echo "FILES=$(git ls-files | wc -l)" >> /tmp/slop_meta.txt
+          du -sh /tmp/slop >> /tmp/slop_meta.txt
+          cat /tmp/slop_meta.txt
+      - name: Scan for sensitive/leftover content
+        run: |
+          python3 - <<'PY'
+          import os,re,json,collections
+          root='/tmp/slop'
+          files=[]
+          for dp,dn,fn in os.walk(root):
+              dn[:]=[d for d in dn if d!='.git']
+              for f in fn:
+                  p=os.path.join(dp,f); rel=os.path.relpath(p,root).replace(os.sep,'/')
+                  try: st=os.stat(p)
+                  except: continue
+                  files.append((rel,st.st_size))
+          out={'total_files':len(files),'total_bytes':sum(s for _,s in files)}
+          out['ext']=collections.Counter(os.path.splitext(r)[1].lower() or '(none)' for r,_ in files).most_common(30)
+          out['largest']=sorted([(s,r) for r,s in files],reverse=True)[:30]
+          out['top']=collections.Counter(r.split('/')[0] for r,_ in files).most_common(25)
+          # sensitive patterns in text files (limited)
+          pats={
+            'github_token':re.compile(r'gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}'),
+            'aws_key':re.compile(r'AKIA[0-9A-Z]{16}'),
+            'private_key':re.compile(r'-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----'),
+            'win_user_path':re.compile(r'[A-Za-z]:\\\\Users\\\\[^\\s"\\']+'),
+            'home_path':re.compile(r'/home/[A-Za-z0-9_.-]+'),
+            'email':re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}'),
+          }
+          hits={k:[] for k in pats}
+          for rel,s in files:
+              if s>2_000_000: continue
+              if not rel.lower().endswith(('.txt','.md','.ps1','.bat','.py','.cpp','.h','.hpp','.lua','.json','.yml','.yaml','.vpc','.sh','.cfg','.ini')): continue
+              p=os.path.join(root,rel)
+              try: t=open(p,encoding='utf-8',errors='ignore').read()
+              except: continue
+              for k,rx in pats.items():
+                  if rx.search(t):
+                      m=rx.search(t); hits[k].append((rel,m.group(0)[:80]))
+                      if len(hits[k])>=20: break
+          out['sensitive_hits']={k:v[:20] for k,v in hits.items()}
+          # .tools scripts content sample
+          out['tools']=sorted([r for r,_ in files if r.startswith('.tools/')])
+          json.dump(out,open('/tmp/slop_scan.json','w'),ensure_ascii=False,indent=1)
+          print(json.dumps({k:out[k] for k in ('total_files','total_bytes','ext','top','sensitive_hits','tools')},ensure_ascii=False,indent=1)[:12000])
+          PY
+      - name: Tar repo
+        run: |
+          set -e
+          tar -czf /tmp/slop-engine.tar.gz -C /tmp slop
+          sha256sum /tmp/slop-engine.tar.gz | tee /tmp/slop-engine.sha256
+          ls -lh /tmp/slop-engine.tar.gz
+      - name: Upload to private archive release
+        env:
+          GH_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          set -e
+          R=a3080499571-cell/l4d2-refdata
+          TAG=slop-engine-20261224
+          gh release view "$TAG" --repo "$R" >/dev/null 2>&1 || gh release create "$TAG" --repo "$R" --title "Slop Engine DX12 source snapshot (2026-12-24)" --notes "Mirror of https://github.com/sbga-tech/slop-engine at commit in slop_meta.txt. Source-available non-commercial license; private reference only, do not redistribute publicly."
+          gh release upload "$TAG" /tmp/slop-engine.tar.gz /tmp/slop-engine.sha256 /tmp/slop_scan.json /tmp/slop_meta.txt --repo "$R" --clobber
+      - name: Commit analysis to private repo
+        env:
+          GH_PRIV_TOKEN: ${{ secrets.GH_PRIV_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request
+          tok=os.environ.get('GH_PRIV_TOKEN',''); priv='a3080499571-cell/l4d2-port-src'; API='https://api.github.com'
+          if not tok: raise SystemExit(0)
+          def api(m,url,body=None):
+              r=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=m,headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'slop'})
+              with urllib.request.urlopen(r,timeout=60) as f: return json.loads(f.read().decode() or '{}')
+          scan=json.load(open('/tmp/slop_scan.json')); meta=open('/tmp/slop_meta.txt').read()
+          doc=f"""# Slop Engine（DX12）源码仓库分析（2026-12-24）
+
+- 仓库：https://github.com/sbga-tech/slop-engine （master，快照见私有 Release `slop-engine-20261224`）
+- 作者/版权：GEEKiDoS（LICENSE 标注 Copyright 2026 GEEKiDoS）
+- 许可：**Slop Engine Source-Available Non-Commercial License v1.0**（非 OSI 开源）
+  - 允许查看、研究、个人/非商业编译使用与修改；
+  - 禁止商业用途；公开分发修改版/衍生版需作者书面许可；
+  - 不得开发/发布基于它的其他引擎分支/产品（除官方 PR 用 source fork）；
+  - 必须保留版权/许可声明；通过工具生成的 Maps/add-ons/.light 内容不受该许可约束（前提不包含/再分发软件本身）。
+  - 结论：**只能私有参考，不能把它当开源代码直接并入/公开发布我们的移植版**；需要联系作者获得授权或只借鉴思路独立实现。
+
+- 规模：{scan['total_files']} 文件，约 {scan['total_bytes']/1024/1024:.1f} MiB（未压缩）；顶层：src 16043、game 80、.tools 24、docs 2。
+- 技术内容（README）：
+  - 原生 DX12 渲染器 `shaderapidx12`，Shader Model 6.0 DXIL，ShaderCompiler3；
+  - 全帧线性 FP16 HDR，输出 scRGB HDR 或 10-bit SDR；
+  - 重写 materialsystem：命令队列、deferred resource retirement、compute/UAV/间接绘制、异步 mip 流式；
+  - 重写 studiorender：不可变 prepared model generations、批量静态物件 DX12 提交、meshoptimizer LOD；
+  - Deferred PBR + hybrid lighting、Vulkan GPU light baker `vrad_restir`（.light sidecar、HDR lightmaps、SH probe grid、runtime light manifests、in-game light editor）；
+  - 阴影/大气：CSM、atlas 局部阴影 PCF/PCSS、Bend screen-space contact shadows、GTAO、SSR、temporal volumetrics、GPU 草；
+  - 后处理/超分：compute bloom/glare/flare、AgX tonemap、RCAS、tile motion blur、DOF、SMAA T2x、DLSS SR/RR/FG、FSR、XeSS SR/FG、Reflex/XeLL；
+  - 性能：tiled+Z-binned 光源裁剪、Intel Masked Occlusion Culling、layered shadow cache、adaptive GPU work/pass fusion、PSO warmup + SQLite DXIL shader cache。
+- 主要源码文件：`src/materialsystem/shaderapidx12/`、`src/materialsystem/stdshaders_dx12/native_src/*.hlsli`（PBR/GTAO/SSR/shadow/postfx/RCAS 等 52 个 hlsli）、`src/game/client/*_dx12.cpp`（postprocess/framegen/gtao/motionvectors/scene_passes/screenspace/shadowmaps/ssr/upscaler）、`src/game/shared/shadowmaps_csm_dx12.*`、`src/thirdparty/`（dxc、dx12_shaderconv、libbinkdec 等）、`docs/vrad_restir.md`、`docs/hammer_mcp.md`。
+- “未清理干净”检查：见下方扫描（敏感信息命中、构建产物/第三方二进制、个人路径等）；仅记录，不修改原仓库。
+- 快照信息：{meta.strip()}
+- 归档：私有仓库 `l4d2-refdata` Release `slop-engine-20261224`（slop-engine.tar.gz + sha256 + slop_scan.json + slop_meta.txt）。
+"""
+          # add scan summary
+          doc += "\n## 扫描摘要\n```json\n"+json.dumps({k:scan.get(k) for k in ('total_files','total_bytes','ext','top','largest','sensitive_hits','tools')},ensure_ascii=False,indent=1)[:8000]+"\n```\n"
+          data=doc.encode()
+          head=api('GET',f'{API}/repos/{priv}/git/ref/heads/main')['object']['sha']; bt=api('GET',f'{API}/repos/{priv}/git/commits/{head}')['tree']['sha']
+          bl=api('POST',f'{API}/repos/{priv}/git/blobs',{'content':base64.b64encode(data).decode(),'encoding':'base64'})
+          tr=api('POST',f'{API}/repos/{priv}/git/trees',{'base_tree':bt,'tree':[{'path':'docs/SLOP-ENGINE-ANALYSIS.md','mode':'100644','type':'blob','sha':bl['sha']}]})
+          cm=api('POST',f'{API}/repos/{priv}/git/commits',{'message':'docs: mirror and analyze sbga-tech/slop-engine DX12 source snapshot','tree':tr['sha'],'parents':[head]})
+          api('PATCH',f'{API}/repos/{priv}/git/refs/heads/main',{'sha':cm['sha']})
+          print('committed',cm['sha'])
+          PY
