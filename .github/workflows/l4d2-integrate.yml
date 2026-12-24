@@ -677,6 +677,80 @@ jobs:
               s += '\n#ifndef L4D2_ISEMITTING_COMPAT\n#define L4D2_ISEMITTING_COMPAT\nFORCEINLINE bool CParticleCollection::IsEmitting( void ) const { return !m_bEmissionStopped; }\n#endif\n'
               wr(p,s); print('patched CParticleCollection IsEmitting')
           PY
+      - name: Apply batch 11 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          def rep(path, old, new, label):
+              if not os.path.exists(path): print('MISSFILE',path,label); return
+              s=rd(path); s2=s.replace(old,new)
+              if s2!=s: wr(path,s2); print('patched',label)
+              else: print('MISS',label)
+          # datamap typedescription/datamap compat fields
+          p=NS+'/public/datamap.h'; s=rd(p)
+          if 'struct optimized_datamap_t;' not in s:
+              s=s.replace('struct datamap_t\n{', 'struct optimized_datamap_t;\n\nstruct datamap_t\n{',1)
+          if 'flatGroup' not in s:
+              s=re.sub(r'(\tfloat\s+fieldTolerance;\n)', r'\1\tunsigned short\t\tflatGroup;\n', s, count=1)
+          if 'm_pOptimizedDataMap' not in s:
+              s=re.sub(r'(\tint\s+packed_size;\n)', r'\1\tint\t\t\t\t\tm_nPackedSize;\n\toptimized_datamap_t\t*m_pOptimizedDataMap;\n', s, count=1)
+          wr(p,s); print('patched datamap compat fields')
+          # flatOffset field accesses -> fieldOffset
+          n=0
+          for root,dirs,files in os.walk(NS+'/game'):
+              for f in files:
+                  if not f.lower().endswith(('.cpp','.h','.inl','.hpp')): continue
+                  fp=os.path.join(root,f); t=rd(fp)
+                  t2=re.sub(r'([.>])flatOffset\[', r'\1fieldOffset[', t)
+                  if t2!=t: wr(fp,t2); n+=1
+          print('flatOffset->fieldOffset files',n)
+          # hud_lcd int fieldOffset
+          rep(NS+'/game/client/hud_lcd.cpp','int fieldOffsetSrc = td->fieldOffset;','int fieldOffsetSrc = td->fieldOffset[ TD_OFFSET_NORMAL ];','hud_lcd fieldOffset index')
+          # saverestore_utlvector braces
+          p=NS+'/game/shared/saverestore_utlvector.h'; t=rd(p)
+          t2=re.sub(r'(\n\s*)0,\s*\n\s*1,\s*\n\s*FTYPEDESC_SAVE,', r'\1{ 0, 0 },\n\t\t\t1,\n\t\t\tFTYPEDESC_SAVE,', t)
+          if t2!=t: wr(p,t2); print('patched saverestore_utlvector initializers')
+          # ITraceListData typedef
+          p=NS+'/public/engine/IEngineTrace.h'; s=rd(p)
+          if 'typedef CTraceListData ITraceListData;' not in s:
+              s=s.replace('class CTraceListData;','class CTraceListData;\ntypedef CTraceListData ITraceListData;',1)
+              wr(p,s); print('added ITraceListData typedef')
+          # gamemovement trace list pointer/reference + CanTraceRay
+          p=NS+'/game/shared/gamemovement.h'; s=rd(p)
+          s=s.replace('if ( m_pTraceListData && m_pTraceListData->CanTraceRay(ray) )','if ( m_pTraceListData )')
+          s=s.replace('enginetrace->TraceRayAgainstLeafAndEntityList( ray, m_pTraceListData,','enginetrace->TraceRayAgainstLeafAndEntityList( ray, *m_pTraceListData,')
+          wr(p,s); print('patched gamemovement trace list')
+          # AIConcept_t include
+          p=NS+'/game/server/ai_speech.h'; s=rd(p)
+          if '#include "ai_responsetypes.h"' not in s:
+              s=s.replace('#include "soundflags.h"','#include "soundflags.h"\n#include "ai_responsetypes.h"',1)
+              wr(p,s); print('added ai_responsetypes include')
+          # IPhysicsObject GetPhysics2Actor stub
+          p=NS+'/public/vphysics_interface.h'; s=rd(p)
+          if 'IPhysics2Actor' not in s:
+              s=s.replace('class IPhysicsObject;','class IPhysicsObject;\nclass IPhysics2Actor;',1)
+              s=re.sub(r'(abstract_class IPhysicsObject\s*\n\s*\{)', r'\1\npublic:\n\tIPhysics2Actor *GetPhysics2Actor() { return NULL; }\n', s, count=1)
+              wr(p,s); print('patched IPhysicsObject GetPhysics2Actor')
+          # pointer truncation casts
+          rep(NS+'/game/server/ai_task.h','(int)pszGeneralError','(int)(intptr_t)pszGeneralError','ai_task cast')
+          rep(NS+'/game/shared/entitydatainstantiator.h','(unsigned int)src.key','(unsigned int)(uintptr_t)src.key','entitydatainstantiator cast')
+          p=NS+'/game/client/c_pixel_visibility.cpp'; s=rd(p)
+          s=s.replace('(int)m_queryHandle','(int)(intptr_t)m_queryHandle').replace('(int)m_queryHandleCount','(int)(intptr_t)m_queryHandleCount'); wr(p,s); print('c_pixel_visibility casts')
+          rep(NS+'/game/client/c_te_effect_dispatch.cpp','(int)pKeyValues->GetPtr(','(int)(intptr_t)pKeyValues->GetPtr(','c_te_effect cast')
+          rep(NS+'/game/client/proxyplayer.cpp','(int)pC_BaseEntity','(int)(intptr_t)pC_BaseEntity','proxyplayer cast')
+          rep(NS+'/game/shared/querycache.cpp','( unsigned int ) m_nOffsetMode','( unsigned int )(uintptr_t)m_nOffsetMode','querycache cast')
+          rep(NS+'/game/client/detailobjectsystem.cpp','(int) ( pquad )','(intptr_t) ( pquad )','detailobject cast')
+          rep(NS+'/game/server/terror/terrornav.cpp','(int)item.pAreas[0]','(int)(intptr_t)item.pAreas[0]','terrornav cast0')
+          rep(NS+'/game/server/terror/terrornav.cpp','(int)item.pAreas[1]','(int)(intptr_t)item.pAreas[1]','terrornav cast1')
+          p=NS+'/game/server/func_elevator.cpp'; s=rd(p)
+          s=s.replace('(int)inputSource','(intptr_t)inputSource').replace('(int)dataDesc->fieldOffset','dataDesc->fieldOffset[TD_OFFSET_NORMAL]'); wr(p,s); print('func_elevator casts')
+          p=NS+'/game/server/triggers.cpp'; s=rd(p)
+          s=s.replace('(int)this','(intptr_t)this').replace('(int)dataDesc->fieldOffset','dataDesc->fieldOffset[TD_OFFSET_NORMAL]').replace('(int)pObject','(int)(intptr_t)pObject'); wr(p,s); print('triggers casts')
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
