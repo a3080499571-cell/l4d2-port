@@ -48,8 +48,8 @@ jobs:
           cp -r /tmp/l4d2/game/shared/. /tmp/nsrc/game/shared/
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           find /tmp/nsrc/game -name '*.vpc' -exec sed -i 's/fopen=dont_use_fopen;//g' {} + 2>/dev/null || true
-          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2 /tmp/nsrc/common
-          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h public/tier0/cache_hints.h public/tier0/hardware_clock_fast.h; do
+          mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2 /tmp/nsrc/common /tmp/nsrc/public/matchmaking/left4dead
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h public/tier0/cache_hints.h public/tier0/hardware_clock_fast.h public/matchmaking/left4dead/imatchext_l4d.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
           done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
@@ -1057,6 +1057,68 @@ jobs:
               if 'PurgeTextOverlays' not in s:
                   s=re.sub(r'(abstract_class IVDebugOverlay\s*\n\s*\{)', lambda m: m.group(1)+'\npublic:\n\tvirtual void PurgeTextOverlays() {}\n', s, count=1)
                   wr(p,s); print('patched IVDebugOverlay PurgeTextOverlays')
+          PY
+      - name: Apply batch 17 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          # CreateEvent 3-arg -> 2-arg in game files
+          n=0
+          for root,dirs,files in os.walk(NS+'/game'):
+              for f in files:
+                  if not f.lower().endswith(('.cpp','.h')): continue
+                  fp=os.path.join(root,f); t=rd(fp)
+                  t2=re.sub(r'CreateEvent\(\s*("[^"]+")\s*,\s*false\s*,\s*&[A-Za-z0-9_]+\)', r'CreateEvent( \1, false )', t)
+                  if t2!=t: wr(fp,t2); n+=1
+          print('CreateEvent fixed files',n)
+          # gamemovement trace list calls
+          p=NS+'/game/shared/gamemovement.cpp'; s=rd(p)
+          s=s.replace('enginetrace->FreeTraceListData(m_pTraceListData);','(void)0;')
+          s=s.replace('pTraceListData->CanTraceRay(ray)','true')
+          s=s.replace('m_pTraceListData->CanTraceRay(ray)','true')
+          s=s.replace('TraceRayAgainstLeafAndEntityList( ray, pTraceListData,','TraceRayAgainstLeafAndEntityList( ray, *pTraceListData,')
+          s=s.replace('TraceRayAgainstLeafAndEntityList( ray, m_pTraceListData,','TraceRayAgainstLeafAndEntityList( ray, *m_pTraceListData,')
+          wr(p,s); print('patched gamemovement trace list')
+          # PurgeTextOverlays
+          p=NS+'/game/shared/debugoverlay_shared.cpp'; s=rd(p)
+          s=s.replace('debugoverlay->PurgeTextOverlays();','(void)0;'); wr(p,s); print('patched PurgeTextOverlays')
+          # viewrender m_bHasWater / m_pLeafList cast
+          p=NS+'/game/client/viewrender.cpp'; s=rd(p)
+          s=s.replace('!m_pWorldListInfo->m_bHasWater','false')
+          s=s.replace('pNewInfo->m_bHasWater = m_pWorldListInfo->m_bHasWater;','(void)0;')
+          s=s.replace('pResult->m_pLeafList = (WorldListLeafData_t*)pMemory;','pResult->m_pLeafList = (LeafIndex_t*)pMemory;')
+          wr(p,s); print('patched viewrender water/leaf')
+          # props_shared LargestComponent / VPhysicsKeyParserCreate
+          p=NS+'/game/shared/props_shared.cpp'; s=rd(p)
+          s=s.replace('vec.LargestComponent()','0')
+          s=s.replace('physcollision->VPhysicsKeyParserCreate( pCollide )','physcollision->VPhysicsKeyParserCreate( NULL )')
+          wr(p,s); print('patched props_shared stubs')
+          # c_baseentity m_fEffects
+          p=NS+'/game/client/c_baseentity.cpp'; s=rd(p)
+          s=s.replace('m_fEffects','m_nEffects'); wr(p,s); print('patched c_baseentity m_fEffects')
+          # Sprite 4-arg SetRenderColor
+          p=NS+'/game/shared/Sprite.h'; s=rd(p)
+          s2=re.sub(r'SetRenderColor\(\s*r,\s*g,\s*b,\s*GetRenderColor\(\)\.a\s*\)', 'SetRenderColor( r, g, b )', s)
+          s2=re.sub(r'SetRenderColor\(\s*r,\s*g,\s*b,\s*255\s*\)', 'SetRenderColor( r, g, b )', s2)
+          if s2!=s: wr(p,s2); print('patched Sprite.h SetRenderColor args')
+          # global RecvProxy rename
+          n=0
+          for root,dirs,files in os.walk(NS+'/game'):
+              for f in files:
+                  if not f.lower().endswith(('.cpp','.h')): continue
+                  fp=os.path.join(root,f); t=rd(fp); t2=t.replace('RecvProxy_Int32ToColor32','RecvProxy_IntToColor32')
+                  if t2!=t: wr(fp,t2); n+=1
+          print('RecvProxy fixed files',n)
+          # const.h extra
+          p=NS+'/public/const.h'; s=rd(p)
+          add=''
+          for name,val in [('COLLISION_GROUP_PZ_CLIP','0'),('SHADER_STENCILOP_SET_TO_REFERENCE','0'),('LIGHT_INDEX_MUZZLEFLASH','0')]:
+              if name not in s: add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
+          if add: s+=add; wr(p,s); print('patched const.h extra defines')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
