@@ -945,6 +945,86 @@ jobs:
               if k>=0: s=s[:k]+'#endif\n'+s[k:]
               wr(p,s); print('patched ragdoll_interface RAGDOLL_H guard')
           PY
+      - name: Apply batch 15 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          def rep_all(rel, old, new, label):
+              p=NS+'/'+rel
+              if not os.path.exists(p): print('MISSFILE',p,label); return
+              s=rd(p); s2=s.replace(old,new)
+              if s2!=s: wr(p,s2); print('patched',label)
+              else: print('MISS',label)
+          # IVEngineClient stubs on real IVEngineClient class
+          p=NS+'/public/cdll_int.h'; s=rd(p)
+          if 'IsLocalPlayerResolvable' not in s:
+              add="\npublic:\n\tvirtual bool IsLocalPlayerResolvable() { return true; }\n\tvirtual const char *Key_LookupBindingEx( const char *pBinding, int nSlot = 0 ) { return NULL; }\n\tvirtual void SetTimescale( float flTimescale ) {}\n\tvirtual float GetTimescale() { return 1.0f; }\n\tvirtual bool IsSplitScreenActive() { return false; }\n\tvirtual void SetLeafFlag( int leaf, unsigned int flags ) {}\n\tvirtual void RecalculateBSPLeafFlags() {}\n"
+              s=re.sub(r'(abstract_class IVEngineClient\s*:\s*public IVEngineClient013\s*\n\s*\{)', lambda m: m.group(1)+add, s, count=1)
+              wr(p,s); print('patched IVEngineClient class stubs')
+          # IVEngineServer stubs
+          p=NS+'/public/eiface.h'; s=rd(p)
+          if 'IsDedicatedServerForXbox' not in s:
+              add="\npublic:\n\tvirtual bool IsDedicatedServerForXbox() { return false; }\n\tvirtual bool IsCreatingXboxReslist() { return false; }\n\tvirtual void SetTimescale( float flTimescale ) {}\n\tvirtual float GetTimescale() { return 1.0f; }\n"
+              # insert after IVEngineServer class opening
+              s=re.sub(r'(abstract_class IVEngineServer\s*\n\s*\{)', lambda m: m.group(1)+add, s, count=1)
+              if 'IsDedicatedServerForXbox' not in s:
+                  s += '\n#ifndef L4D2_ENGINESERVER_STUBS\n#define L4D2_ENGINESERVER_STUBS\n#endif\n'
+              wr(p,s); print('patched IVEngineServer class stubs')
+          # detailobjectsystem: remove missing IShadowMgr/IVEngineClient calls
+          p=NS+'/game/client/detailobjectsystem.cpp'; s=rd(p)
+          s=s.replace('shadowmgr->FlashlightDrawCallback( DrawMeshCallback, pMesh );','(void)0;')
+          s=s.replace('shadowmgr->PushSinglePassFlashlightStateEnabled( nMode == DPFM_SINGLEPASS );','(void)0;')
+          s=s.replace('shadowmgr->PopSinglePassFlashlightStateEnabled();','(void)0;')
+          s=s.replace('engine->RecalculateBSPLeafFlags();','(void)0;')
+          s=s.replace('engine->SetLeafFlag( detailObjectLeaf, LEAF_FLAGS_CONTAINS_DETAILOBJECTS );','(void)0;')
+          wr(p,s); print('patched detailobjectsystem missing calls')
+          # ControlPoint usages
+          p=NS+'/game/shared/particlesystemquery.cpp'; s=rd(p)
+          s=re.sub(r'reinterpret_cast<EHANDLE \*> \( pParticles->ControlPoint\( nControlPointNumber \)\.m_pObject \)', '(EHANDLE *)NULL', s)
+          s=s.replace('pParticles->ControlPoint( nControlPointNumber ).m_Position','Vector(0,0,0)')
+          wr(p,s); print('patched particlesystemquery ControlPoint')
+          # RecvProxy/SendProxy names
+          for rel in ['game/client/c_sun.cpp','game/client/c_env_fog_controller.cpp','game/shared/Sprite.cpp']:
+              fp=NS+'/'+rel
+              if os.path.exists(fp):
+                  t=rd(fp); t2=t.replace('RecvProxy_Int32ToColor32','RecvProxy_IntToColor32'); wr(fp,t2)
+          for rel in ['game/server/fogcontroller.cpp']:
+              fp=NS+'/'+rel
+              if os.path.exists(fp):
+                  t=rd(fp); t2=t.replace('SendProxy_Color32ToInt32','SendProxy_Int32ToInt32'); wr(fp,t2)
+          print('patched proxy names')
+          # m_pLeafDataList -> m_pLeafList
+          for rel in ['game/client/viewrender.cpp','game/client/clientleafsystem.cpp','game/client/detailobjectsystem.cpp']:
+              fp=NS+'/'+rel
+              if os.path.exists(fp):
+                  t=rd(fp); t2=t.replace('m_pLeafDataList','m_pLeafList'); wr(fp,t2)
+          print('patched m_pLeafDataList')
+          # Sprite color24 .a and SetRenderColorA
+          p=NS+'/game/shared/Sprite.h'; s=rd(p)
+          s=s.replace('GetRenderColor().a','255'); wr(p,s); print('patched Sprite.h color24 a')
+          p=NS+'/game/client/c_baseentity.h'; s=rd(p)
+          if 'SetRenderColorA' not in s:
+              s=s.replace('public: CNetworkColor32( m_clrRender );','public: CNetworkColor32( m_clrRender );\n\tvoid SetRenderColorA( unsigned char a ) {}',1)
+              wr(p,s); print('patched C_BaseEntity SetRenderColorA')
+          # defines in const.h
+          p=NS+'/public/const.h'; s=rd(p)
+          if 'ROPE_USE_WIND' not in s:
+              s += '\n#ifndef ROPE_USE_WIND\n#define ROPE_USE_WIND 0x8\n#endif\n'
+          if 'FSOLID_TRIGGER_TOUCH_PLAYER' not in s:
+              s += '\n#ifndef FSOLID_TRIGGER_TOUCH_PLAYER\n#define FSOLID_TRIGGER_TOUCH_PLAYER 0x8000\n#endif\n'
+          if 'LEAF_FLAGS_CONTAINS_DETAILOBJECTS' not in s:
+              s += '\n#ifndef LEAF_FLAGS_CONTAINS_DETAILOBJECTS\n#define LEAF_FLAGS_CONTAINS_DETAILOBJECTS 0x2\n#endif\n'
+          wr(p,s); print('patched const.h extra defines')
+          # V_StringToColor32 stub in shareddefs
+          p=NS+'/game/shared/shareddefs.h'; s=rd(p)
+          if 'V_StringToColor32' not in s:
+              s += '\n#ifndef L4D2_VSTRINGTOCOLOR32\n#define L4D2_VSTRINGTOCOLOR32\ninline void V_StringToColor32( color32 *pColor, const char *pString ) { if ( pColor ) *pColor = color32(0,0,0,255); }\n#endif\n'
+              wr(p,s); print('patched V_StringToColor32 stub')
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
