@@ -1022,8 +1022,41 @@ jobs:
           # V_StringToColor32 stub in shareddefs
           p=NS+'/game/shared/shareddefs.h'; s=rd(p)
           if 'V_StringToColor32' not in s:
-              s += '\n#ifndef L4D2_VSTRINGTOCOLOR32\n#define L4D2_VSTRINGTOCOLOR32\ninline void V_StringToColor32( color32 *pColor, const char *pString ) { if ( pColor ) *pColor = color32(0,0,0,255); }\n#endif\n'
+              s += '\n#ifndef L4D2_VSTRINGTOCOLOR32\n#define L4D2_VSTRINGTOCOLOR32\ninline void V_StringToColor32( color32 *pColor, const char *pString ) { if ( pColor ) { pColor->r=0; pColor->g=0; pColor->b=0; pColor->a=255; } }\n#endif\n'
               wr(p,s); print('patched V_StringToColor32 stub')
+          PY
+      - name: Apply batch 16 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          # CUtlReference non-const pointer operator==
+          p=NS+'/public/tier1/utlobjectreference.h'; s=rd(p)
+          if 'operator==( T *p ) const' not in s:
+              s=s.replace('FORCEINLINE bool operator==( const T *p ) const','FORCEINLINE bool operator==( T *p ) const { return m_pObject == p; }\n\tFORCEINLINE bool operator==( const T *p ) const',1)
+              wr(p,s); print('patched CUtlReference non-const op==')
+          # extra defines
+          p=NS+'/public/const.h'; s=rd(p)
+          add=''
+          for name,val in [('RENDER_GROUP_OPAQUE','0'),('RENDER_GROUP_TRANSLUCENT','1'),('SHADER_STENCILOP_KEEP','0'),('STUDIO_DONOTMODIFYSTENCILSTATE','0')]:
+              if name not in s:
+                  add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
+          if add: s+=add; wr(p,s); print('patched const.h render/stencil defines')
+          # hardware config shadow bias stubs
+          p=NS+'/public/materialsystem/imaterialsystem.h'; s=rd(p)
+          if 'GetShadowSlopeScaleDepthBias' not in s:
+              s=re.sub(r'(abstract_class IMaterialSystemHardwareConfig\s*\n\s*\{)', lambda m: m.group(1)+'\npublic:\n\tfloat GetShadowSlopeScaleDepthBias() { return 0.0f; }\n\tfloat GetShadowDepthBias() { return 0.0f; }\n', s, count=1)
+              wr(p,s); print('patched hardware config shadow bias stubs')
+          # PurgeTextOverlays stub in debug overlay if possible
+          p=NS+'/public/debugoverlay.h'
+          if os.path.exists(p):
+              s=rd(p)
+              if 'PurgeTextOverlays' not in s:
+                  s=re.sub(r'(abstract_class IVDebugOverlay\s*\n\s*\{)', lambda m: m.group(1)+'\npublic:\n\tvirtual void PurgeTextOverlays() {}\n', s, count=1)
+                  wr(p,s); print('patched IVDebugOverlay PurgeTextOverlays')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
