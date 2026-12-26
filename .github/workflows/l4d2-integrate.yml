@@ -1168,6 +1168,49 @@ jobs:
               if name not in s: add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
           if add: s+=add; wr(p,s); print('patched const.h light/partition defines')
           PY
+      - name: Apply batch 19 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          # c_baseentity RECVINFO revert + state assignment
+          p=NS+'/game/client/c_baseentity.cpp'; s=rd(p)
+          s=s.replace('RECVINFO(m_nEffects)','RECVINFO(m_fEffects)')
+          s=s.replace('state.m_nEffects = m_nEffects;','state.m_nEffects = m_fEffects;')
+          wr(p,s); print('patched c_baseentity effects')
+          # CNetworkVarBase SetDirect
+          p=NS+'/public/networkvar.h'; s=rd(p)
+          if 'SetDirect(' not in s:
+              # insert after Get() method inside CNetworkVarBase
+              s=s.replace('\tconst Type& Get() const\n\t{\n\t\treturn m_Value; \n\t}','\tconst Type& Get() const\n\t{\n\t\treturn m_Value; \n\t}\n\tconst Type& SetDirect( const Type &val ) { m_Value = val; return m_Value; }',1)
+              if 'SetDirect(' not in s:
+                  # fallback after Type m_Value;
+                  s=s.replace('\tType m_Value;','\tType m_Value;\n\tconst Type& SetDirect( const Type &val ) { m_Value = val; return m_Value; }',1)
+              wr(p,s); print('patched CNetworkVarBase SetDirect')
+          # KeyValues GetColor 2-arg overload
+          p=NS+'/public/tier1/keyvalues.h'; s=rd(p)
+          if 'GetColor( const char *keyName, Color defaultColor' not in s:
+              s=re.sub(r'(Color\s+GetColor\( const char \*keyName = NULL[^;]*;)', r'\1\n\tColor GetColor( const char *keyName, Color defaultColor ) { if ( FindKey( keyName ) ) return GetColor( keyName ); return defaultColor; }', s, count=1)
+              wr(p,s); print('patched KeyValues GetColor overload')
+          # vgui::ipanel()->GetMessageContextId(...) -> 0
+          n=0
+          for root,dirs,files in os.walk(NS+'/game'):
+              for f in files:
+                  if not f.lower().endswith(('.cpp','.h')): continue
+                  fp=os.path.join(root,f); t=rd(fp)
+                  t2=re.sub(r'vgui::ipanel\(\)->GetMessageContextId\([^;\n]*?\)', '0', t)
+                  if t2!=t: wr(fp,t2); n+=1
+          print('GetMessageContextId fixed files',n)
+          # extra const defines
+          p=NS+'/public/const.h'; s=rd(p)
+          add=''
+          for name,val in [('LIGHT_INDEX_PLAYER_BRIGHT','0'),('PARTITION_CLIENT_IK_ATTACHMENT','0')]:
+              if name not in s: add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
+          if add: s+=add; wr(p,s); print('patched const.h extra defines')
+          PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
         run: |
