@@ -49,7 +49,7 @@ jobs:
           cp -r /tmp/l4d2/vpc_scripts/. /tmp/nsrc/vpc_scripts/ 2>/dev/null || true
           find /tmp/nsrc/game -name '*.vpc' -exec sed -i 's/fopen=dont_use_fopen;//g' {} + 2>/dev/null || true
           mkdir -p /tmp/nsrc/public/vscript /tmp/nsrc/public/matchmaking /tmp/nsrc/public/vphysics2 /tmp/nsrc/common /tmp/nsrc/public/matchmaking/left4dead /tmp/nsrc/engine
-          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h public/tier0/cache_hints.h public/tier0/hardware_clock_fast.h public/matchmaking/left4dead/imatchext_l4d.h engine/iblackbox.h; do
+          for f in public/vscript/ivscript.h public/vscript/variant.h public/vscript/vscript_templates.h public/matchmaking/imatchvoice.h public/closedcaptions.h public/branchingsingleton.h public/iclientalphaproperty.h public/vphysics2/shape_interface.h public/serverdemo_types.h common/infectedwoundrenderdata.h public/tier0/cache_hints.h public/tier0/hardware_clock_fast.h public/matchmaking/left4dead/imatchext_l4d.h engine/iblackbox.h public/vphysics2_interface_flags.h; do
             if [ -f "/tmp/l4d2/$f" ] && [ ! -f "/tmp/nsrc/$f" ]; then cp "/tmp/l4d2/$f" "/tmp/nsrc/$f" && echo "precopied $f"; fi
           done
           sed -i -E 's/([=+]) clamp\(/\1 ::clamp(/g' /tmp/nsrc/game/shared/choreoevent.cpp
@@ -1210,6 +1210,45 @@ jobs:
           for name,val in [('LIGHT_INDEX_PLAYER_BRIGHT','0'),('PARTITION_CLIENT_IK_ATTACHMENT','0')]:
               if name not in s: add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
           if add: s+=add; wr(p,s); print('patched const.h extra defines')
+          PY
+      - name: Apply batch 20 compatibility shims
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import re,os
+          NS='/tmp/nsrc'
+          def rd(p): return open(p,encoding='utf-8',errors='ignore').read()
+          def wr(p,s): open(p,'w',encoding='utf-8').write(s)
+          # fix broken GetMessageContextId statements
+          n=0
+          for root,dirs,files in os.walk(NS+'/game'):
+              for f in files:
+                  if not f.lower().endswith(('.cpp','.h')): continue
+                  fp=os.path.join(root,f); t=rd(fp); out=[]; changed=False
+                  for line in t.split('\n'):
+                      if 'iMessageContext' in line and ('GetMessageContextId' in line or '= 0' in line):
+                          indent=line[:len(line)-len(line.lstrip())]
+                          line=indent+'int iMessageContext = 0;'; changed=True
+                      out.append(line)
+                  if changed: wr(fp,'\n'.join(out)); n+=1
+          print('GetMessageContextId fixed files',n)
+          # c_baseentity effects names
+          p=NS+'/game/client/c_baseentity.cpp'; s=rd(p)
+          s=s.replace('state.m_nEffects','@@STATE_EFFECTS@@')
+          s=s.replace('m_nEffects','m_fEffects')
+          s=s.replace('@@STATE_EFFECTS@@','state.m_nEffects')
+          wr(p,s); print('patched c_baseentity effects cleanup')
+          # CViewSetup more fields
+          p=NS+'/public/view_shared.h'; s=rd(p)
+          if 'm_nMotionBlurMode' not in s:
+              s=s.replace('bool m_bDrawWorldNormal;','bool m_bDrawWorldNormal;\n\tbool m_bCullFrontFaces;\n\tint m_nMotionBlurMode;\n\tbool m_bDoDepthOfField;',1)
+              wr(p,s); print('patched CViewSetup motion blur/DOF/cull fields')
+          # const.h extra defines
+          p=NS+'/public/const.h'; s=rd(p)
+          add=''
+          for name,val in [('LIGHT_INDEX_TE_DYNAMIC','0'),('MOTION_BLUR_DISABLE','0'),('DRAWWORLDLISTS_DRAW_DECALS_AND_OVERLAYS','0')]:
+              if name not in s: add += '\n#ifndef '+name+'\n#define '+name+' '+val+'\n#endif\n'
+          if add: s+=add; wr(p,s); print('patched const.h more defines')
           PY
       - name: Configure + build with auto-copy missing sources
         continue-on-error: true
